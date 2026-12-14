@@ -187,3 +187,53 @@ def test_lookup_service_caches_geocode_misses(tmp_path):
     assert svc.classify_address(row) == (None, None)
     again = LookupService(tmp_path / "lookups.json", geocode_fn=lambda *a, **k: 1 / 0, zones_fn=lambda *a, **k: [], sleep=lambda s: None)
     assert again.classify_address(row) == (None, None)
+
+
+# -- resilience to flaky public services ----------------------------------------
+
+def test_lookup_service_retries_transient_errors(tmp_path):
+    from quote_bot.models import Zone
+    attempts = {"n": 0}
+
+    def flaky_zones(x, y, distance_m=None, session=None):
+        attempts["n"] += 1
+        if attempts["n"] < 3:
+            raise ConnectionError("Connection reset by peer")
+        return [Zone("AE", "", 9.0)]
+
+    slept = []
+    svc = LookupService(tmp_path / "lookups.json", geocode_fn=lambda *a, **k: point(), zones_fn=flaky_zones,
+                        pause_s=0.4, sleep=slept.append, retry_backoff_s=2.0)
+    row = MlsRow(3, "Single Family Residence", "20 River Rd", "SEFFNER", "FL", "33584", 2000, 1400)
+    geo, cls = svc.classify_address(row)
+    assert cls.bucket == "AE" and attempts["n"] == 3
+    assert 2.0 in slept and 4.0 in slept  # exponential backoff between retries
+
+
+def test_lookup_service_raises_and_does_not_cache_after_repeated_failures(tmp_path):
+    def dead_zones(x, y, distance_m=None, session=None):
+        raise ConnectionError("down")
+
+    svc = LookupService(tmp_path / "lookups.json", geocode_fn=lambda *a, **k: point(), zones_fn=dead_zones,
+                        sleep=lambda s: None, retry_attempts=3)
+    row = MlsRow(3, "Single Family Residence", "20 River Rd", "SEFFNER", "FL", "33584", 2000, 1400)
+    import pytest
+    with pytest.raises(ConnectionError):
+        svc.classify_address(row)
+    assert svc.cache == {}
+
+
+def test_build_queue_keeps_going_when_one_lookup_fails():
+    store, _, lookup = seeded_store()
+    original = lookup.classify_address
+
+    def sometimes(row):
+        if row.address == "10 Coastal Way":
+            raise ConnectionError("FEMA reset")
+        return original(row)
+
+    lookup.classify_address = sometimes
+    report = build_queue(store, lookup, ["33584"], backups=0, today="2026-12-14")
+    assert report.lookup_errors == 1
+    assert {q["row_id"] for q in store.list_queue()} == {"33584-AE-1", "33584-X-1"}
+    assert store.get_private("33584-AE-1")["address"] == "20 River Rd"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,6 +13,8 @@ from quote_bot.picker.fema import COASTAL_SUBTYPE, ae_sort_key
 from quote_bot.picker.mls import filter_rows
 from quote_bot.sheets import address_key
 
+log = logging.getLogger("quote_bot.picker")
+
 BUCKETS = ("AE", "X")
 MAX_LOOKUPS_PER_ZIP = 10
 
@@ -20,6 +23,7 @@ MAX_LOOKUPS_PER_ZIP = 10
 class BuildReport:
     added: int = 0
     lookups: int = 0
+    lookup_errors: int = 0
     zips_processed: list[str] = field(default_factory=list)
     zips_without_ae: list[str] = field(default_factory=list)
     zips_without_x: list[str] = field(default_factory=list)
@@ -84,8 +88,13 @@ def build_queue(
         for row in candidates[:MAX_LOOKUPS_PER_ZIP]:
             if _enough(ae, x, needed):
                 break
-            geo, cls = lookup.classify_address(row)
             report.lookups += 1
+            try:
+                geo, cls = lookup.classify_address(row)
+            except Exception as exc:  # one flaky lookup must not sink the batch
+                report.lookup_errors += 1
+                log.warning("lookup failed for a %s candidate: %s", zip_code, exc)
+                continue
             if geo is None or cls is None or cls.bucket is None:
                 continue
             (ae if cls.bucket == "AE" else x).append((row, geo, cls))

@@ -25,6 +25,8 @@ class LookupService:
         pause_s: float = 0.4,
         sleep: Callable[[float], None] = time.sleep,
         session: requests.Session | None = None,
+        retry_attempts: int = 3,
+        retry_backoff_s: float = 2.0,
     ):
         self.cache_path = Path(cache_path)
         self.geocode_fn = geocode_fn
@@ -32,6 +34,8 @@ class LookupService:
         self.pause_s = pause_s
         self.sleep = sleep
         self.session = session
+        self.retry_attempts = retry_attempts
+        self.retry_backoff_s = retry_backoff_s
         self.cache: dict[str, dict] = {}
         if self.cache_path.exists():
             self.cache = json.loads(self.cache_path.read_text() or "{}")
@@ -50,6 +54,16 @@ class LookupService:
         self._save()
         return geo, cls
 
+    def _call(self, fn: Callable, *args, **kwargs):
+        """Public ArcGIS/FEMA servers drop connections now and then: retry with exponential backoff."""
+        for attempt in range(1, self.retry_attempts + 1):
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                if attempt >= self.retry_attempts:
+                    raise
+                self.sleep(self.retry_backoff_s * (2 ** (attempt - 1)))
+
     def classify_address(self, row: MlsRow) -> tuple[GeoPoint | None, Classification | None]:
         key = address_key(row.address, row.city, row.state, row.zip)
         if key in self.cache:
@@ -58,16 +72,16 @@ class LookupService:
             cls = Classification(**entry["classification"]) if entry.get("classification") else None
             return geo, cls
 
-        geo = self.geocode_fn(row.address, row.city, row.zip, session=self.session)
+        geo = self._call(self.geocode_fn, row.address, row.city, row.zip, session=self.session)
         self.sleep(self.pause_s)
         if geo is None:
             return self._remember(key, None, None)
 
-        point_zones = self.zones_fn(geo.x, geo.y, session=self.session)
+        point_zones = self._call(self.zones_fn, geo.x, geo.y, session=self.session)
         self.sleep(self.pause_s)
         buffer_zones = []
         only = point_zones[0] if len(point_zones) == 1 else None
         if only is not None and only.fld_zone == "X" and only.subtype.upper() == MINIMAL_SUBTYPE:
-            buffer_zones = self.zones_fn(geo.x, geo.y, distance_m=BUFFER_METERS, session=self.session)
+            buffer_zones = self._call(self.zones_fn, geo.x, geo.y, distance_m=BUFFER_METERS, session=self.session)
             self.sleep(self.pause_s)
         return self._remember(key, geo, classify(point_zones, buffer_zones))
