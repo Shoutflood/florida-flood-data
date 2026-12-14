@@ -61,6 +61,18 @@ def parse_rocket_rows(row_texts: list[str]) -> list[CarrierQuote]:
     return quotes
 
 
+def split_by_carriers(page_text: str) -> list[str]:
+    """Fallback when no row selector matches: cut the page text at lines that are a known carrier name."""
+    names = {n.lower() for n in KNOWN_CARRIERS}
+    lines = (page_text or "").splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip().lower() in names]
+    blocks = []
+    for idx, start in enumerate(starts):
+        end = starts[idx + 1] if idx + 1 < len(starts) else len(lines)
+        blocks.append("\n".join(lines[start:end]).strip())
+    return blocks
+
+
 def parse_policy_cost(text: str) -> float | None:
     return parse_money(text)
 

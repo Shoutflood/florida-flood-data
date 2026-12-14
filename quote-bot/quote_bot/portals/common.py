@@ -159,3 +159,15 @@ def dump_text(page, logs_dir: Path, name: str) -> Path | None:
         return path
     except Exception:
         return None
+
+
+def run_step(name: str, page, logs_dir: Path, fn) -> None:
+    """Run one named flow step. Login / rejection pass through; anything else becomes PortalError(step)."""
+    try:
+        fn()
+    except (NeedsLogin, AddressRejected, PortalError):
+        screenshot(page, logs_dir, f"{name}")
+        raise
+    except Exception as exc:
+        screenshot(page, logs_dir, f"{name}-error")
+        raise PortalError(name, f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}") from exc

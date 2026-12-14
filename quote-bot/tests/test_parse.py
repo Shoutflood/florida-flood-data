@@ -71,3 +71,13 @@ def test_parse_errors_count():
     assert parse_errors_count("Errors (2)") == 2
     assert parse_errors_count("3 Errors") == 3
     assert parse_errors_count("Errors") is None
+
+
+def test_split_by_carriers_recovers_rows_from_a_page_dump():
+    from quote_bot.portals.parse import split_by_carriers
+    page = ("Quotes for RMGA000001\nWright NFIP\n$3,231.00\nQuote ID: WNF-1\nSterling\n$4,931\nSTR-2\n"
+            "CAT Coverage\n$0\nAlerts\nNeptune\nReactivation in Progress\nFooter © Rocket")
+    blocks = split_by_carriers(page)
+    assert [b.splitlines()[0] for b in blocks] == ["Wright NFIP", "Sterling", "CAT Coverage", "Neptune"]
+    assert parse_rocket_rows(blocks)[1] == CQ("Sterling", 4931.0, "STR-2", False)
+    assert parse_rocket_rows(blocks)[3].declined is True
