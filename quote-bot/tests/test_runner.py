@@ -184,3 +184,44 @@ def test_empty_queue(tmp_path):
     outcome = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
                        notifier=lambda c, t: "none", today="2026-12-15", now="x")
     assert outcome.status == "queue_empty" and store.list_results() == []
+
+
+def test_error_text_never_carries_the_address_or_urls_into_results(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    url = "https://neptuneflood.com/agent-hub/#/v2/map/20%2520River%2520Rd%2520SEFFNER%252C%2520FL%252033584"
+    leaky_portal = raises(PortalError("neptune.open_map", f"Page.goto: net::ERR at {url} for 20 River Rd"))
+    run(store, cfg, state, notifier, neptune=leaky_portal)
+    leaky_browser = raises(RuntimeError(f"Target closed while loading {url} (20 River Rd, SEFFNER)"))
+    run(store, cfg, state, notifier, rocket=leaky_browser)
+    for row in store.list_results():
+        text = str(row)
+        assert "River" not in text and "http" not in text and "%2520" not in text and "SEFFNER" not in text
+
+
+def test_run_timeout_is_recorded_and_stops_the_run(tmp_path):
+    from quote_bot.portals.common import RunTimeout
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    neptune_calls = []
+
+    def neptune_spy(*a, **k):
+        neptune_calls.append(1)
+        return neptune_ok(*a, **k)
+
+    outcome = run(store, cfg, state, notifier, rocket=raises(RunTimeout("run exceeded 600 s")), neptune=neptune_spy)
+    assert outcome.status == "portal_error" and not neptune_calls
+    assert state.fail_step == "timeout" and state.fail_streak == 1
+    assert store.list_queue()[0]["status"] == "pending"
+    assert "time limit" in store.list_results()[0]["notes"]
+
+
+def test_three_address_rejections_in_a_row_pause_and_notify_once(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    store.append_queue([{"row_id": "33602-AE-1", "zip": "33602", "county": "Hillsborough", "city": "Tampa",
+                         "bucket": "AE", "fema_zone": "AE", "priority": 1, "status": "pending"}])
+    store.append_private([{"row_id": "33602-AE-1", "address": "1 Elm", "city": "TAMPA", "state": "FL", "zip": "33602"}])
+    rejecting = raises(AddressRejected("RocketFlood offered no autocomplete match for this address"))
+    for _ in range(3):
+        run(store, cfg, state, notifier, rocket=rejecting)
+    assert state.paused == "streak:address_rejected" and len(sent) == 1
+    assert "address" in sent[0].lower()
+    assert run(store, cfg, state, notifier, rocket=rejecting).status == "paused"

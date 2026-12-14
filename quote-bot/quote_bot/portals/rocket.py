@@ -12,10 +12,13 @@ from quote_bot.portals.common import (
     AddressRejected, PortalError, assert_safe_click, click, dump_text, fill_and_verify, locate, read_value,
     require_logged_in, run_step, wait_for_stable_text, wait_visible,
 )
-from quote_bot.portals.parse import parse_errors_count, parse_rocket_rows, rocket_app_id_from_url, split_by_carriers
+from quote_bot.portals.parse import (
+    KNOWN_CARRIERS, parse_errors_count, parse_rocket_rows, rocket_app_id_from_url, split_by_carriers,
+)
 
 R = S.ROCKET
 APP_URL = re.compile(r"/applications/RMGA\d+")
+CARRIER_RE = re.compile("|".join(re.escape(c) for c in KNOWN_CARRIERS), re.IGNORECASE)
 
 
 def _fill_required(page, spec, value: str, step: str) -> None:
@@ -124,10 +127,16 @@ def quote_rocket(page, job: QuoteJob, rules: SampleRules, *, logs_dir: Path) -> 
         click(page, R["get_quotes"])
 
     def read_results():
-        time.sleep(5)
+        try:
+            page.get_by_text(CARRIER_RE).first.wait_for(state="visible", timeout=90_000)
+        except Exception:
+            dump_text(page, logs_dir, "rocket-results-empty")
+            raise PortalError("read_results", "no carrier name appeared within 90 s of Get Quotes")
+        time.sleep(3)
         container = locate(page, R["results_container"]).first
         target = container if container.count() else page.locator("body")
-        stable = wait_for_stable_text(target, interval_s=3.0, stable_polls=2, timeout_s=90)
+        stable = wait_for_stable_text(target, interval_s=3.0, stable_polls=2, timeout_s=90,
+                                      require=lambda t: CARRIER_RE.search(t) is not None)
         rows = locate(page, R["result_rows"])
         texts = []
         try:

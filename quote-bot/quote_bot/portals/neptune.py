@@ -68,9 +68,9 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
 
     def set_fields():
         if not fill_and_verify(page, N["producer_name"], rules.producer_name):
-            option = page.get_by_text(rules.producer_name).first
+            option = locate(page, ("text", rules.producer_name)).first
             if option.count():
-                option.click()
+                click(page, ("text", rules.producer_name))
             else:
                 result.notes.append("producer name did not stick")
         spec = construction_spec(construction)

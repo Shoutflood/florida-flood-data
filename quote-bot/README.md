@@ -9,8 +9,10 @@ Neptune in the bot's own signed-in Chrome, and write one row to the Google Sheet
 - No portal password is ever typed, stored or logged. You sign in by hand once (`login`); the bot reuses
   that session from its own Chrome profile folder. A login page stops the run, marks the row
   `needs_login`, pauses the job and notifies you once.
-- Nothing is ever bound, submitted, emailed or sent. Every click goes through a guard that refuses
-  Bind, Submit, Email Quote and Send (`quote_bot/portals/browser.py`). No PDFs are downloaded.
+- Nothing is ever bound, submitted, emailed or sent. Before any click the bot reads the real element and
+  refuses it if its text, label, value or title says Bind, Submit, Email or Send
+  (`quote_bot/portals/browser.py`, `common.py`); typing only ever goes into input fields. No PDFs are
+  downloaded.
 - One property per run, Rocket then Neptune, never in parallel. Hard timeout 10 minutes.
 - Names and addresses live only in the hidden `private` tab. `results`, `queue`, `summary`, logs and
   notifications carry ZIP, county, city, zone and home description only. (Failure screenshots and page
@@ -72,6 +74,10 @@ notification instead.
 | `check-sheet` | verifies sheet access and headers |
 
 Run them as `.venv/bin/python -m quote_bot <command>` from this folder.
+
+The Mac must stay awake and logged into its desktop session for the hourly job to open a visible Chrome
+(System Settings > Energy: prevent sleep; or `caffeinate`). The first macOS notification may ask you to
+allow notifications from Script Editor / osascript.
 
 When the same step fails three runs in a row the job pauses itself and notifies you once; that usually
 means a portal changed its layout. Look at `logs/quote-bot.log`, the screenshot in `logs/screens/` and

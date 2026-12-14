@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import random
 import signal
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -127,6 +129,8 @@ def _pausing(flow):
 
 
 def cmd_run_once(cfg, args) -> int:
+    from quote_bot.notify import notify
+    from quote_bot.portals.common import RunTimeout
     from quote_bot.portals.neptune import quote_neptune
     from quote_bot.portals.rocket import quote_rocket
     from quote_bot.runner import run_once
@@ -140,16 +144,29 @@ def cmd_run_once(cfg, args) -> int:
         log.warning("another run holds the lock; exiting")
         return 0
 
+    state = State.load(cfg.state_file)
+    if state.paused:
+        log.info("run-once: paused (%s); run `quote-bot resume` once fixed", state.paused)
+        release_lock(cfg.lock_file)
+        return 0
+
     def on_alarm(signum, frame):
-        raise TimeoutError(f"run exceeded {cfg.run_timeout_s} s")
+        raise RunTimeout(f"run exceeded {cfg.run_timeout_s} s")
+
+    def hard_exit():  # last resort if Chrome or the driver hangs after the alarm
+        log.error("run-once: still running %d s after the time limit; exiting hard", cfg.run_timeout_s + 90)
+        release_lock(cfg.lock_file)
+        os._exit(2)
 
     signal.signal(signal.SIGALRM, on_alarm)
     signal.alarm(cfg.run_timeout_s)
+    watchdog = threading.Timer(cfg.run_timeout_s + 90, hard_exit)
+    watchdog.daemon = True
+    watchdog.start()
     rocket, neptune = quote_rocket, quote_neptune
     if args.pause_on_error:
         cfg.headless = False
         rocket, neptune = _pausing(quote_rocket), _pausing(quote_neptune)
-    state = State.load(cfg.state_file)
     try:
         store = SheetStore.from_config(cfg)
         now = datetime.now()
@@ -157,14 +174,27 @@ def cmd_run_once(cfg, args) -> int:
                            today=now.strftime("%Y-%m-%d"), now=now.strftime("%Y-%m-%dT%H:%M:%S"), log=log.info)
         log.info("run-once: %s %s %s", outcome.status, outcome.row_id or "-", outcome.notes)
         return 0
-    except TimeoutError as exc:
+    except RunTimeout as exc:  # the alarm fired outside the portal section
         log.error("run-once: %s", exc)
         state.record_failure("timeout")
         state.last_status = "timeout"
         state.save()
         return 2
+    except Exception as exc:  # Sheets, credentials, network to Google: fail loudly after three in a row
+        log.error("run-once failed before the portals: %s: %s", type(exc).__name__, exc)
+        log.debug("traceback", exc_info=True)
+        streak = state.record_failure("sheets")
+        state.last_status = "sheets_error"
+        if streak >= 3:
+            state.pause("streak:sheets")
+            if state.should_notify("streak:sheets"):
+                notify(cfg, f"ShoutFlood quote bot paused: could not reach the Google Sheet {streak} runs in a row "
+                            f"({type(exc).__name__}). Check the service-account key and sharing, then: quote-bot resume")
+        state.save()
+        return 1
     finally:
         signal.alarm(0)
+        watchdog.cancel()
         release_lock(cfg.lock_file)
 
 

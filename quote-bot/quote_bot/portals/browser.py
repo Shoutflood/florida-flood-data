@@ -5,8 +5,8 @@ import re
 from contextlib import contextmanager
 from dataclasses import dataclass
 
-FORBIDDEN_BUTTON_WORDS = ("bind", "submit", "email quote", "send")
-_FORBIDDEN = [re.compile(rf"\b{re.escape(w)}") for w in FORBIDDEN_BUTTON_WORDS]
+FORBIDDEN_BUTTON_WORDS = ("bind", "submit", "email quote", "email", "send", "resend")
+_FORBIDDEN = [re.compile(r"\bbind"), re.compile(r"\bsubmit"), re.compile(r"\bemail"), re.compile(r"\b(re)?send\b")]
 
 
 class ForbiddenClick(Exception):
@@ -14,6 +14,7 @@ class ForbiddenClick(Exception):
 
 
 def assert_safe_click(name: str) -> None:
+    """Refuse any click whose visible text, label or value would bind, submit, email or send."""
     lowered = (name or "").lower()
     for pattern in _FORBIDDEN:
         if pattern.search(lowered):

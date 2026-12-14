@@ -81,3 +81,8 @@ def test_split_by_carriers_recovers_rows_from_a_page_dump():
     assert [b.splitlines()[0] for b in blocks] == ["Wright NFIP", "Sterling", "CAT Coverage", "Neptune"]
     assert parse_rocket_rows(blocks)[1] == CQ("Sterling", 4931.0, "STR-2", False)
     assert parse_rocket_rows(blocks)[3].declined is True
+
+
+def test_parse_rocket_rows_dedupes_nested_matches_keeping_the_quoted_one():
+    rows = ["Sterling", "Sterling\n$4,931\nQuote # STR998877", "Sterling", "DUAL", "DUAL\nAlerts"]
+    assert parse_rocket_rows(rows) == [CQ("Sterling", 4931.0, "STR998877", False), CQ("DUAL", None, None, True)]

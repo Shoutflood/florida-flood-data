@@ -49,7 +49,7 @@ ROCKET = {
     "get_quotes": ("role_button", "Get Quotes"),
     # step: read_results
     "results_container": ("css", "main, [class*='results'], [class*='quotes']"),
-    "result_rows": ("css", "[class*='quote-row'], [class*='QuoteRow'], [class*='carrier'], [class*='result-row'], tr"),
+    "result_rows": ("css", "[class*='quote-row'], [class*='QuoteRow'], [class*='quote-card'], [class*='result-row'], [class*='carrier-row']"),
 }
 
 NEPTUNE = {

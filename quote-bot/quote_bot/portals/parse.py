@@ -48,7 +48,8 @@ def extract_quote_id(text: str, carrier: str) -> str | None:
 
 
 def parse_rocket_rows(row_texts: list[str]) -> list[CarrierQuote]:
-    quotes: list[CarrierQuote] = []
+    """One CarrierQuote per carrier. Nested row matches repeat a carrier; the quoted entry wins."""
+    by_carrier: dict[str, CarrierQuote] = {}
     for text in row_texts:
         carrier = match_carrier(text)
         if carrier is None:
@@ -57,8 +58,11 @@ def parse_rocket_rows(row_texts: list[str]) -> list[CarrierQuote]:
         lowered = text.lower()
         declined = premium is None or premium <= 0 or any(w in lowered for w in DECLINE_WORDS)
         quote_id = None if declined else extract_quote_id(text, carrier)
-        quotes.append(CarrierQuote(carrier, premium, quote_id, declined))
-    return quotes
+        candidate = CarrierQuote(carrier, premium, quote_id, declined)
+        current = by_carrier.get(carrier)
+        if current is None or (current.declined and not candidate.declined):
+            by_carrier[carrier] = candidate
+    return list(by_carrier.values())
 
 
 def split_by_carriers(page_text: str) -> list[str]:

@@ -1,19 +1,21 @@
 """One run: first pending queue row -> Rocket -> Neptune -> one `results` row. Brief sections 1, 2 and 8."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from quote_bot.config import SampleRules
 from quote_bot.models import NeptuneResult, QuoteJob, RocketResult
 from quote_bot.notify import notify
 from quote_bot.portals.browser import open_browser
-from quote_bot.portals.common import AddressRejected, NeedsLogin, PortalError
+from quote_bot.portals.common import AddressRejected, NeedsLogin, PortalError, RunTimeout, safe_error_text
 from quote_bot.portals.neptune import quote_neptune
 from quote_bot.portals.rocket import quote_rocket
 from quote_bot.results import derive
 from quote_bot.sheets import RESULTS_COLUMNS
 
 STREAK_LIMIT = 3
+_URL_RE = re.compile(r"https?://\S+")
 
 
 @dataclass
@@ -21,6 +23,15 @@ class RunOutcome:
     status: str  # ok | needs_login | portal_error | address_rejected | paused | queue_empty
     row_id: str | None
     notes: str
+
+
+def scrub_note(text: str, job: QuoteJob) -> str:
+    """Notes go to the results tab: strip URLs and anything that spells the address or its city."""
+    text = _URL_RE.sub("<url>", text or "")
+    for secret in (job.address, job.city):
+        if secret and len(secret.strip()) >= 3:
+            text = re.sub(re.escape(secret.strip()), "<addr>", text, flags=re.IGNORECASE)
+    return text
 
 
 def build_result_row(item: dict, rocket: RocketResult | None, neptune: NeptuneResult | None, status: str,
@@ -84,7 +95,7 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
                 notes.extend(f"rocket: {n}" for n in rocket_result.notes)
             except PortalError as exc:
                 status, failed_step = "portal_error", exc.step
-                notes.append(f"rocket error {exc}")
+                notes.append(f"rocket error [{exc.step}] {safe_error_text(exc.message)}")
             construction = rocket_result.construction if rocket_result else None
             try:
                 neptune_result = neptune(page, job, rules, construction=construction, logs_dir=cfg.logs_dir)
@@ -96,7 +107,10 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
             except PortalError as exc:
                 status = "portal_error"
                 failed_step = failed_step or exc.step
-                notes.append(f"neptune error {exc}")
+                notes.append(f"neptune error [{exc.step}] {safe_error_text(exc.message)}")
+    except RunTimeout:
+        status, failed_step = "portal_error", "timeout"
+        notes.append("run exceeded the time limit and was stopped")
     except NeedsLogin as exc:
         status = "needs_login"
         notes.append(str(exc))
@@ -105,8 +119,9 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
         notes.append(str(exc))
     except Exception as exc:  # browser could not open, etc.
         status, failed_step = "portal_error", "browser"
-        notes.append(f"browser: {type(exc).__name__}: {exc}")
+        notes.append(f"browser: {type(exc).__name__}: {safe_error_text(exc)}")
 
+    notes = [scrub_note(n, job) for n in notes]
     store.append_result(build_result_row(item, rocket_result, neptune_result, status, notes, today))
 
     if status == "ok":
@@ -121,6 +136,13 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
     elif status == "address_rejected":
         store.update_queue(row_id, status="rejected", note=f"address_rejected {today}: {notes[-1][:80]}")
         promote_backup(store, str(item["zip"]), str(item["bucket"]), today)
+        streak = state.record_failure("address_rejected")
+        if streak >= STREAK_LIMIT:
+            state.pause("streak:address_rejected")
+            if state.should_notify("streak:address_rejected"):
+                notifier(cfg, f"ShoutFlood quote bot paused: {streak} addresses in a row were rejected by a portal. "
+                              f"That usually means the address box or autocomplete selector changed. "
+                              f"Check portals/selectors.py, then: quote-bot resume")
     else:  # portal_error
         store.update_queue(row_id, status="pending", note=f"portal_error {failed_step} {today}")
         streak = state.record_failure(failed_step or "unknown")

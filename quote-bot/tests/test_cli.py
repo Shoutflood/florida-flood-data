@@ -35,3 +35,16 @@ def test_status_works_without_google_credentials(tmp_path):
                           cwd=PROJECT, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     assert "paused" in proc.stdout.lower()
+
+
+def test_run_once_without_sheet_access_counts_failures_and_pauses_after_three(tmp_path):
+    import json
+    for _ in range(3):
+        proc = subprocess.run([sys.executable, "-m", "quote_bot", "--base-dir", str(tmp_path), "run-once"],
+                              cwd=PROJECT, capture_output=True, text=True)
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert "Traceback" not in proc.stderr
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["fail_step"] == "sheets" and state["fail_streak"] == 3
+    assert state["paused"] == "streak:sheets"
+    assert not (tmp_path / "state.lock").exists()

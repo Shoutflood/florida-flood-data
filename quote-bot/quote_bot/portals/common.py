@@ -13,7 +13,15 @@ from quote_bot.portals.browser import assert_safe_click
 class PortalError(Exception):
     def __init__(self, step: str, message: str):
         self.step = step
-        super().__init__(f"[{step}] {message}")
+        self.message = message
+        super().__init__(message)
+
+    def __str__(self) -> str:
+        return f"[{self.step}] {self.message}"
+
+
+class RunTimeout(BaseException):
+    """Raised by the run's alarm. A BaseException so no step handler can swallow it."""
 
 
 class NeedsLogin(Exception):
@@ -39,9 +47,34 @@ def locate(page, spec: tuple[str, str]):
     raise ValueError(f"unknown selector kind {kind!r}")
 
 
+_DESCRIBE_JS = """e => ({
+  tag: (e.tagName || '').toLowerCase(),
+  text: ((e.innerText !== undefined ? e.innerText : e.textContent) || '').trim().slice(0, 200),
+  aria: e.getAttribute ? (e.getAttribute('aria-label') || '') : '',
+  value: (e.value !== undefined && e.value !== null) ? String(e.value).slice(0, 200) : '',
+  title: e.getAttribute ? (e.getAttribute('title') || '') : '',
+  editable: ['input', 'textarea'].includes((e.tagName || '').toLowerCase()) || e.isContentEditable === true,
+  selected_text: ((e.tagName || '').toLowerCase() === 'select' && e.selectedOptions && e.selectedOptions.length)
+    ? (e.selectedOptions[0].text || '') : ''
+})"""
+
+
+def describe(locator) -> dict:
+    """Tag, text, aria-label, value and title of the first matching element (empty dict on failure)."""
+    try:
+        return locator.evaluate(_DESCRIBE_JS) or {}
+    except Exception:
+        return {}
+
+
 def click(page, spec: tuple[str, str], *, name: str | None = None, timeout_ms: int = 15_000) -> None:
+    """Click after checking the real element: its text, aria-label, value and title must all be safe."""
     assert_safe_click(name or spec[1])
-    locate(page, spec).first.click(timeout=timeout_ms)
+    target = locate(page, spec).first
+    info = describe(target)
+    for field in ("text", "aria", "value", "title"):
+        assert_safe_click(str(info.get(field) or ""))
+    target.click(timeout=timeout_ms)
 
 
 def wait_visible(page, spec: tuple[str, str], timeout_ms: int = 30_000) -> None:
@@ -52,31 +85,62 @@ def _digits(text: str) -> str:
     return re.sub(r"[^0-9a-z@.]", "", (text or "").lower())
 
 
+def _first_input(locator, limit: int = 6):
+    """The first match that is really an input/textarea/contenteditable; labels match by substring."""
+    try:
+        n = min(locator.count(), limit)
+    except Exception:
+        return None
+    for i in range(n):
+        candidate = locator.nth(i)
+        if describe(candidate).get("editable"):
+            return candidate
+    return None
+
+
 def fill_and_verify(page, spec: tuple[str, str], value: str, *, attempts: int = 2) -> bool:
-    """Fill a (React) input, read it back, retry once with slow typing. Brief section 5 step 9."""
-    loc = locate(page, spec).first
-    for attempt in range(attempts):
-        loc.click()
-        if attempt == 0:
-            loc.fill("")
-            loc.fill(value)
-        else:
-            loc.press("ControlOrMeta+a")
-            loc.press("Backspace")
-            loc.type(value, delay=25)
-        loc.press("Tab")
-        time.sleep(0.3)
-        if _digits(loc.input_value()) == _digits(value):
-            return True
+    """Fill a (React) input, read it back, retry once with slow typing. Brief section 5 step 9.
+
+    Only ever touches a real input: a button that happens to match the label is skipped, never clicked.
+    Returns False (instead of raising) when nothing editable matches or the field will not take the value.
+    """
+    loc = _first_input(locate(page, spec))
+    if loc is None:
+        return False
+    try:
+        for attempt in range(attempts):
+            loc.click()
+            if attempt == 0:
+                loc.fill("")
+                loc.fill(value)
+            else:
+                loc.press("ControlOrMeta+a")
+                loc.press("Backspace")
+                loc.type(value, delay=25)
+            loc.press("Tab")
+            time.sleep(0.3)
+            if _digits(loc.input_value()) == _digits(value):
+                return True
+    except Exception:
+        return False
     return False
 
 
 def read_value(page, spec: tuple[str, str]) -> str | None:
-    """Read an input's value or an element's text; None when the element is not there."""
+    """Read an input's value, a select's chosen option text, or an element's text; None when absent."""
     loc = locate(page, spec).first
     try:
         if loc.count() == 0:
             return None
+        info = describe(loc)
+        if info.get("tag") == "select":
+            text = str(info.get("selected_text") or "")
+            if not text:
+                try:
+                    text = loc.locator("option:checked").inner_text(timeout=2_000)
+                except Exception:
+                    text = ""
+            return (text or str(info.get("value") or "")).strip()
         try:
             return loc.input_value(timeout=2_000).strip()
         except Exception:
@@ -86,8 +150,11 @@ def read_value(page, spec: tuple[str, str]) -> str | None:
 
 
 def wait_for_stable_text(target, *, interval_s: float = 2.0, stable_polls: int = 2, timeout_s: float = 60,
-                         sleep=time.sleep, clock=time.monotonic) -> str:
-    """Poll inner_text until it stops changing for `stable_polls` polls (results lists load in pieces)."""
+                         sleep=time.sleep, clock=time.monotonic, require=None) -> str:
+    """Poll inner_text until it stops changing for `stable_polls` polls (results lists load in pieces).
+
+    With `require`, a static text that does not satisfy it (a loading message) never counts as stable.
+    """
     deadline = clock() + timeout_s
     last, same = None, 0
     while True:
@@ -95,7 +162,7 @@ def wait_for_stable_text(target, *, interval_s: float = 2.0, stable_polls: int =
             text = target.inner_text()
         except Exception:
             text = ""
-        if text == last and text:
+        if text == last and text and (require is None or require(text)):
             same += 1
             if same >= stable_polls:
                 return text
@@ -161,13 +228,30 @@ def dump_text(page, logs_dir: Path, name: str) -> Path | None:
         return None
 
 
+_URL_RE = re.compile(r"https?://\S+")
+STEP_PREFIXES = ("rocket.", "neptune.")
+
+
+def safe_error_text(exc: BaseException, limit: int = 160) -> str:
+    """First line of an error with URLs removed (portal URLs can embed the address)."""
+    first = (str(exc).splitlines() or [""])[0]
+    return _URL_RE.sub("<url>", first)[:limit]
+
+
 def run_step(name: str, page, logs_dir: Path, fn) -> None:
-    """Run one named flow step. Login / rejection pass through; anything else becomes PortalError(step)."""
+    """Run one named flow step. Login / rejection / timeout pass through; anything else -> PortalError(step)."""
     try:
         fn()
-    except (NeedsLogin, AddressRejected, PortalError):
-        screenshot(page, logs_dir, f"{name}")
+    except RunTimeout:
+        raise
+    except PortalError as exc:
+        screenshot(page, logs_dir, name)
+        if not exc.step.startswith(STEP_PREFIXES):
+            exc.step = name
+        raise
+    except (NeedsLogin, AddressRejected):
+        screenshot(page, logs_dir, name)
         raise
     except Exception as exc:
         screenshot(page, logs_dir, f"{name}-error")
-        raise PortalError(name, f"{type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}") from exc
+        raise PortalError(name, f"{type(exc).__name__}: {safe_error_text(exc)}") from exc
