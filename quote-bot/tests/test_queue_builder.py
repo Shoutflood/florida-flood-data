@@ -1,0 +1,189 @@
+import json
+
+from quote_bot.models import Classification, GeoPoint, MlsRow
+from quote_bot.picker.lookup import LookupService
+from quote_bot.picker.queue_builder import build_queue, load_zip_list
+from tests.fakes import fake_store
+
+TITLE = ["BROWN INSURANCE SERVICES — MLS LEAD TRACKER"]
+HEADER = ["#", "Contract Date", "Producer", "Property Style", "Flood Zone", "List Price", "Property Address",
+          "City", "State", "Zip", "Year Built", "Sq Ft", "Beds"]
+
+
+def mls(address, city, zip_code, year="2000", sqft="1,400", style="Single Family Residence"):
+    return ["1", "12/14/2026", "Matt", style, "", "$400,000", address, city, "FL", zip_code, year, sqft, "3"]
+
+
+def point(county="Hillsborough County"):
+    return GeoPoint(-82.3, 27.98, county, 100, "PointAddress")
+
+
+AE_RIVER_8 = Classification("AE", "AE", "", 8.0, "ok")
+AE_COASTAL_6 = Classification("AE", "AE", "COASTAL FLOODPLAIN", 6.0, "ok")
+AH_12 = Classification("AE", "AH", "", 12.0, "ok")
+X_OK = Classification("X", "X", "AREA OF MINIMAL FLOOD HAZARD", None, "ok")
+X_LINE = Classification(None, "X", "AREA OF MINIMAL FLOOD HAZARD", None, "X at point but AE within 30 m (zone line)")
+
+
+class FakeLookup:
+    def __init__(self, table):
+        self.table = table
+        self.calls = []
+
+    def classify_address(self, row: MlsRow):
+        self.calls.append(row.address)
+        return self.table.get(row.address, (None, None))
+
+
+def seeded_store():
+    store, client = fake_store()
+    client.tabs[("M", "📋 Lead Tracker")] = [
+        TITLE, HEADER,
+        mls("10 Coastal Way", "SEFFNER", "33584"),
+        mls("20 River Rd", "SEFFNER", "33584"),
+        mls("30 Dry St", "SEFFNER", "33584"),
+        mls("40 Edge Ln", "SEFFNER", "33584"),
+        mls("50 High Ct", "SEFFNER", "33584"),
+        mls("60 Hill Ave", "PLANT CITY", "33565"),
+        mls("70 Condo Pl #3", "PLANT CITY", "33565"),
+        mls("80 Old Rd", "PLANT CITY", "33565", year="1965"),
+        mls("90 Other St", "TAMPA", "33602"),
+    ]
+    lookup = FakeLookup({
+        "10 Coastal Way": (point(), AE_COASTAL_6),
+        "20 River Rd": (point(), AE_RIVER_8),
+        "30 Dry St": (point(), X_OK),
+        "40 Edge Ln": (point(), X_LINE),
+        "50 High Ct": (point(), X_OK),
+        "60 Hill Ave": (point(), AH_12),
+        "90 Other St": (None, None),
+    })
+    return store, client, lookup
+
+
+def test_builds_one_ae_and_one_x_per_zip_with_backups():
+    store, _, lookup = seeded_store()
+    report = build_queue(store, lookup, ["33584", "33565"], backups=2, today="2026-12-14")
+    queue = {q["row_id"]: q for q in store.list_queue()}
+    assert set(queue) == {"33584-AE-1", "33584-AE-2", "33584-X-1", "33584-X-2", "33565-AE-1"}
+    assert queue["33584-AE-1"]["status"] == "pending" and queue["33584-AE-2"]["status"] == "backup"
+    assert queue["33584-X-1"]["status"] == "pending"
+    assert queue["33584-AE-1"]["priority"] == 1 and queue["33584-AE-2"]["priority"] == 2
+    assert queue["33584-AE-1"]["county"] == "Hillsborough" and queue["33584-AE-1"]["city"] == "Seffner"
+    assert queue["33565-AE-1"]["fema_zone"] == "AH" and queue["33565-AE-1"]["bfe"] == 12.0
+    assert report.added == 5
+    assert report.zips_without_x == ["33565"] and report.zips_without_ae == []
+
+
+def test_ae_candidates_prefer_inland_lower_bfe():
+    store, _, _lookup = seeded_store()
+    build_queue(store, _lookup, ["33584"], backups=1, today="2026-12-14")
+    private = {p["row_id"]: p["address"] for p in store.list_private()}
+    assert private["33584-AE-1"] == "20 River Rd"
+    assert private["33584-AE-2"] == "10 Coastal Way"
+
+
+def test_zone_line_x_homes_are_not_used():
+    store, _, _lookup = seeded_store()
+    build_queue(store, _lookup, ["33584"], backups=2, today="2026-12-14")
+    addresses = {p["address"] for p in store.list_private()}
+    assert "40 Edge Ln" not in addresses and "50 High Ct" in addresses
+
+
+def test_addresses_stay_out_of_the_queue_tab():
+    store, client, _lookup = seeded_store()
+    build_queue(store, _lookup, ["33584"], backups=0, today="2026-12-14")
+    flat = " ".join(str(c) for row in client.tabs[("R", "queue")] for c in row)
+    assert "River Rd" not in flat and "Dry St" not in flat
+    assert {p["address"] for p in store.list_private()} == {"20 River Rd", "30 Dry St"}
+    private = store.get_private("33584-X-1")
+    assert private["city"] == "SEFFNER" and private["state"] == "FL" and private["zip"] == "33584"
+
+
+def test_rerun_adds_nothing_and_skips_known_addresses():
+    store, _, lookup = seeded_store()
+    build_queue(store, lookup, ["33584", "33565"], backups=2, today="2026-12-14")
+    before = len(store.list_queue())
+    lookup.calls.clear()
+    report = build_queue(store, lookup, ["33584", "33565"], backups=2, today="2026-12-15")
+    assert report.added == 0 and len(store.list_queue()) == before
+    assert "20 River Rd" not in lookup.calls  # already in private, never looked up again
+
+
+def test_filtered_out_rows_are_never_looked_up():
+    store, _, lookup = seeded_store()
+    build_queue(store, lookup, ["33565"], backups=2, today="2026-12-14")
+    assert "70 Condo Pl #3" not in lookup.calls and "80 Old Rd" not in lookup.calls
+
+
+def test_zip_with_no_usable_candidates_is_reported():
+    store, _, lookup = seeded_store()
+    report = build_queue(store, lookup, ["33602", "33999"], backups=1, today="2026-12-14")
+    assert report.added == 0
+    assert report.zips_without_candidates == ["33602", "33999"]
+
+
+def test_limit_zips_processes_only_the_first_n():
+    store, _, lookup = seeded_store()
+    report = build_queue(store, lookup, ["33584", "33565"], backups=0, today="2026-12-14", limit_zips=1)
+    assert {q["zip"] for q in store.list_queue()} == {"33584"}
+    assert report.zips_processed == ["33584"]
+
+
+def test_county_falls_back_to_zip_list_when_geocoder_has_none():
+    store, _, _lookup = seeded_store()
+    _lookup.table["60 Hill Ave"] = (GeoPoint(-82.1, 28.0, None, 100, "PointAddress"), AH_12)
+    build_queue(store, _lookup, ["33565"], backups=0, today="2026-12-14",
+                zip_counties={"33565": "Hillsborough County"})
+    assert store.list_queue()[0]["county"] == "Hillsborough"
+
+
+def test_load_zip_list_reads_the_repo_csv(tmp_path):
+    csv_path = tmp_path / "florida-zips.csv"
+    csv_path.write_text("zip,county_fips,county,nfip_policies_in_force\n32003,12019,Clay County,1271\n32008,12067,Lafayette County,152\n")
+    assert load_zip_list(csv_path) == [("32003", "Clay County"), ("32008", "Lafayette County")]
+
+
+# -- LookupService -------------------------------------------------------------
+
+def test_lookup_service_caches_and_buffers_only_x(tmp_path):
+    calls = {"geocode": [], "zones": []}
+
+    def fake_geocode(address, city, zip_code, session=None):
+        calls["geocode"].append(address)
+        return point()
+
+    def fake_zones(x, y, distance_m=None, session=None):
+        calls["zones"].append(distance_m)
+        from quote_bot.models import Zone
+        if distance_m:
+            return [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None), Zone("AE", "", 9.0)]
+        return [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None)]
+
+    slept = []
+    svc = LookupService(tmp_path / "lookups.json", geocode_fn=fake_geocode, zones_fn=fake_zones,
+                        pause_s=0.4, sleep=slept.append)
+    row = MlsRow(3, "Single Family Residence", "40 Edge Ln", "SEFFNER", "FL", "33584", 2000, 1400)
+    geo, cls = svc.classify_address(row)
+    assert geo.county == "Hillsborough County"
+    assert cls.bucket is None and "30 m" in cls.reason
+    assert calls == {"geocode": ["40 Edge Ln"], "zones": [None, 30]}
+    assert slept == [0.4, 0.4, 0.4]
+
+    again = LookupService(tmp_path / "lookups.json", geocode_fn=fake_geocode, zones_fn=fake_zones, sleep=slept.append)
+    geo2, cls2 = again.classify_address(row)
+    assert (geo2, cls2) == (geo, cls)
+    assert calls["geocode"] == ["40 Edge Ln"]  # served from cache
+    cached = json.loads((tmp_path / "lookups.json").read_text())
+    assert "40 edge ln, seffner, fl 33584" in cached
+
+
+def test_lookup_service_caches_geocode_misses(tmp_path):
+    def fake_geocode(address, city, zip_code, session=None):
+        return None
+
+    svc = LookupService(tmp_path / "lookups.json", geocode_fn=fake_geocode, zones_fn=lambda *a, **k: [], sleep=lambda s: None)
+    row = MlsRow(3, "Single Family Residence", "1 Nowhere", "TAMPA", "FL", "33602", 2000, 1400)
+    assert svc.classify_address(row) == (None, None)
+    again = LookupService(tmp_path / "lookups.json", geocode_fn=lambda *a, **k: 1 / 0, zones_fn=lambda *a, **k: [], sleep=lambda s: None)
+    assert again.classify_address(row) == (None, None)
