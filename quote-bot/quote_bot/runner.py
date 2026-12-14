@@ -1,0 +1,134 @@
+"""One run: first pending queue row -> Rocket -> Neptune -> one `results` row. Brief sections 1, 2 and 8."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from quote_bot.config import SampleRules
+from quote_bot.models import NeptuneResult, QuoteJob, RocketResult
+from quote_bot.notify import notify
+from quote_bot.portals.browser import open_browser
+from quote_bot.portals.common import AddressRejected, NeedsLogin, PortalError
+from quote_bot.portals.neptune import quote_neptune
+from quote_bot.portals.rocket import quote_rocket
+from quote_bot.results import derive
+from quote_bot.sheets import RESULTS_COLUMNS
+
+STREAK_LIMIT = 3
+
+
+@dataclass
+class RunOutcome:
+    status: str  # ok | needs_login | portal_error | address_rejected | paused | queue_empty
+    row_id: str | None
+    notes: str
+
+
+def build_result_row(item: dict, rocket: RocketResult | None, neptune: NeptuneResult | None, status: str,
+                     notes: list[str], today: str) -> dict:
+    row = {col: "" for col in RESULTS_COLUMNS}
+    row.update(
+        row_id=item["row_id"], run_date=today, county=item.get("county", ""), city=item.get("city", ""),
+        zip=item.get("zip", ""), fema_zone=item.get("fema_zone", ""), zone_subtype=item.get("zone_subtype", ""),
+        bfe=item.get("bfe", ""), status=status, notes="; ".join(n for n in notes if n),
+    )
+    row.update(derive(rocket, neptune, item.get("fema_zone", "")))
+    if row["year_built"] in ("", None):
+        row["year_built"] = item.get("year_built", "")
+    if row["sqft"] in ("", None):
+        row["sqft"] = item.get("sqft", "")
+    return row
+
+
+def promote_backup(store, zip_code: str, bucket: str, today: str) -> str | None:
+    backups = [q for q in store.list_queue()
+               if str(q["zip"]) == str(zip_code) and q["bucket"] == bucket and q["status"] == "backup"]
+    if not backups:
+        return None
+    nxt = min(backups, key=lambda q: int(q["priority"] or 99))
+    store.update_queue(nxt["row_id"], status="pending", note=f"promoted {today}")
+    return nxt["row_id"]
+
+
+def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, neptune=quote_neptune,
+             notifier=notify, today: str, now: str, rules: SampleRules = SampleRules(), log=print) -> RunOutcome:
+    if state.paused:
+        return RunOutcome("paused", None, f"paused: {state.paused}; run `quote-bot resume` after fixing")
+
+    pending = [q for q in store.list_queue() if q["status"] == "pending"]
+    if not pending:
+        return RunOutcome("queue_empty", None, "no pending queue rows; run build-queue")
+    item = pending[0]
+    row_id = item["row_id"]
+    private = store.get_private(row_id)
+    if private is None:
+        store.update_queue(row_id, status="rejected", note="no private row")
+        return RunOutcome("address_rejected", row_id, "queue row has no private address row")
+
+    store.update_queue(row_id, status="in_progress", note=f"started {now}")
+    job = QuoteJob(row_id=row_id, address=str(private["address"]), city=str(private["city"]),
+                   state=str(private["state"] or "FL"), zip=str(private["zip"]), county=str(item.get("county", "")),
+                   fema_zone=str(item.get("fema_zone", "")))
+    log(f"run {row_id}: {job.county} {job.zip} {job.fema_zone}")
+
+    rocket_result: RocketResult | None = None
+    neptune_result: NeptuneResult | None = None
+    notes: list[str] = []
+    status = "ok"
+    failed_step: str | None = None
+
+    try:
+        with browser(cfg) as session:
+            page = session.page
+            try:
+                rocket_result = rocket(page, job, rules, logs_dir=cfg.logs_dir)
+                notes.extend(f"rocket: {n}" for n in rocket_result.notes)
+            except PortalError as exc:
+                status, failed_step = "portal_error", exc.step
+                notes.append(f"rocket error {exc}")
+            construction = rocket_result.construction if rocket_result else None
+            try:
+                neptune_result = neptune(page, job, rules, construction=construction, logs_dir=cfg.logs_dir)
+                notes.extend(f"neptune: {n}" for n in neptune_result.notes)
+            except AddressRejected as exc:
+                if rocket_result is None:
+                    raise
+                notes.append(f"neptune address rejected: {exc}")
+            except PortalError as exc:
+                status = "portal_error"
+                failed_step = failed_step or exc.step
+                notes.append(f"neptune error {exc}")
+    except NeedsLogin as exc:
+        status = "needs_login"
+        notes.append(str(exc))
+    except AddressRejected as exc:
+        status = "address_rejected"
+        notes.append(str(exc))
+    except Exception as exc:  # browser could not open, etc.
+        status, failed_step = "portal_error", "browser"
+        notes.append(f"browser: {type(exc).__name__}: {exc}")
+
+    store.append_result(build_result_row(item, rocket_result, neptune_result, status, notes, today))
+
+    if status == "ok":
+        store.update_queue(row_id, status="used", used_on=today, note="")
+        state.record_success(now)
+    elif status == "needs_login":
+        store.update_queue(row_id, status="pending", note=f"needs_login {today}")
+        state.pause("needs_login")
+        if state.should_notify("needs_login"):
+            notifier(cfg, "ShoutFlood quote bot paused: a portal asked for login. Sign in by hand in the bot's "
+                          "Chrome (quote-bot login), then run: quote-bot resume")
+    elif status == "address_rejected":
+        store.update_queue(row_id, status="rejected", note=f"address_rejected {today}: {notes[-1][:80]}")
+        promote_backup(store, str(item["zip"]), str(item["bucket"]), today)
+    else:  # portal_error
+        store.update_queue(row_id, status="pending", note=f"portal_error {failed_step} {today}")
+        streak = state.record_failure(failed_step or "unknown")
+        if streak >= STREAK_LIMIT:
+            state.pause(f"streak:{failed_step}")
+            if state.should_notify(f"streak:{failed_step}"):
+                notifier(cfg, f"ShoutFlood quote bot paused: step {failed_step} failed {streak} runs in a row. "
+                              f"The portal layout may have changed. Fix portals/selectors.py, then: quote-bot resume")
+    state.last_status = status
+    state.save()
+    return RunOutcome(status, row_id, "; ".join(notes))
