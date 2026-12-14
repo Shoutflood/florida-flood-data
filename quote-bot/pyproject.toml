@@ -1,0 +1,9 @@
+[project]
+name = "quote-bot"
+version = "0.1.0"
+description = "ShoutFlood hourly flood quote sampler (RocketFlood + Neptune) for a Mac mini"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
