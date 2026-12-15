@@ -233,3 +233,24 @@ def test_result_row_carries_the_county_sqft_from_the_queue(tmp_path):
     row = store.list_results()[0]
     assert row["county_sqft"] == 1296 and row["sqft"] == "1296"
     assert row["sqft_source"] == "portal" and row["construction_source"] == "portal" and row["neptune_status"] == "ok"
+
+
+def test_neptune_gets_the_county_default_construction_when_rocket_failed(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    neptune_ok.constructions.clear()
+    run(store, cfg, state, notifier, rocket=raises(PortalError("rocket.read_results", "boom")))
+    assert neptune_ok.constructions == ["Masonry"]  # Hillsborough is not Panhandle
+    row = store.list_results()[0]
+    assert row["construction"] == "Masonry" and row["construction_source"] == "assumed"
+
+
+def test_job_carries_the_county_sqft(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    seen = {}
+
+    def rocket(page, job, rules, *, logs_dir):
+        seen["county_sqft"] = job.county_sqft
+        return rocket_ok(page, job, rules, logs_dir=logs_dir)
+
+    run(store, cfg, state, notifier, rocket=rocket)
+    assert seen["county_sqft"] == 1296

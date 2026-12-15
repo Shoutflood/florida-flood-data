@@ -87,6 +87,7 @@ class QuoteJob:
     zip: str
     county: str
     fema_zone: str
+    county_sqft: int | None = None   # living area from the county roll / MLS, used when a portal pre-fill is off
 
 
 @dataclass

@@ -12,6 +12,7 @@ from quote_bot.portals.common import AddressRejected, NeedsLogin, PortalError, R
 from quote_bot.portals.neptune import quote_neptune
 from quote_bot.portals.rocket import quote_rocket
 from quote_bot.results import derive
+from quote_bot.rules import effective_construction, parse_sqft
 from quote_bot.sheets import RESULTS_COLUMNS
 
 STREAK_LIMIT = 3
@@ -79,7 +80,7 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
     store.update_queue(row_id, status="in_progress", note=f"started {now}")
     job = QuoteJob(row_id=row_id, address=str(private["address"]), city=str(private["city"]),
                    state=str(private["state"] or "FL"), zip=str(private["zip"]), county=str(item.get("county", "")),
-                   fema_zone=str(item.get("fema_zone", "")))
+                   fema_zone=str(item.get("fema_zone", "")), county_sqft=parse_sqft(str(item.get("sqft", ""))))
     log(f"run {row_id}: {job.county} {job.zip} {job.fema_zone}")
 
     rocket_result: RocketResult | None = None
@@ -97,7 +98,10 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
             except PortalError as exc:
                 status, failed_step = "portal_error", exc.step
                 notes.append(f"rocket error [{exc.step}] {safe_error_text(exc.message)}")
-            construction = rocket_result.construction if rocket_result else None
+            construction, construction_source = effective_construction(
+                rocket_result.construction if rocket_result else None, job.county)
+            if rocket_result is None:
+                notes.append(f"construction assumed {construction} (Rocket gave none)")
             try:
                 neptune_result = neptune(page, job, rules, construction=construction, logs_dir=cfg.logs_dir)
                 notes.extend(f"neptune: {n}" for n in neptune_result.notes)
@@ -123,7 +127,10 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
         notes.append(f"browser: {type(exc).__name__}: {safe_error_text(exc)}")
 
     notes = [scrub_note(n, job) for n in notes]
-    store.append_result(build_result_row(item, rocket_result, neptune_result, status, notes, today))
+    row = build_result_row(item, rocket_result, neptune_result, status, notes, today)
+    if rocket_result is None and neptune_result is not None:
+        row["construction"], row["construction_source"] = construction, construction_source
+    store.append_result(row)
 
     if status == "ok":
         store.update_queue(row_id, status="used", used_on=today, note="")
