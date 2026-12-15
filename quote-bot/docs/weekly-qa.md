@@ -8,7 +8,10 @@ Once a week, on the Mac mini or wherever the sheet is reachable:
    - X-zone premium over $1,500
    - AE premium under $300
    - zone mismatch (FEMA point zone vs Neptune's zone)
-   - `ok` rows missing Wright NFIP or Neptune
+   - `ok` rows missing Wright NFIP or Neptune (a Neptune decline is flagged as `neptune declined`, which
+     is expected now and then on AE homes and needs no action)
+   - rows where `sqft_source` is `county` or `construction_source` is `assumed` are normal; they only
+     say the county figure or the county rule was used instead of the portal pre-fill
 2. Read the new `results` rows since last week. For each flag, decide: keep (note why in `notes`),
    or mark `status` = `excluded` so page building skips it.
 3. Check `status` counts: many `portal_error` or `address_rejected` rows mean a selector or the
