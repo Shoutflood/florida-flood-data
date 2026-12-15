@@ -28,6 +28,8 @@ def build_parser() -> argparse.ArgumentParser:
     bq.add_argument("--zips", default="all", help="'all' (data/florida-zips.csv) or a comma list like 33565,33584")
     bq.add_argument("--backups", type=int, default=2, help="backup candidates per ZIP and bucket (default 2)")
     bq.add_argument("--limit", type=int, default=None, help="process at most this many ZIPs this run")
+    bq.add_argument("--sources", default="mls,parcels",
+                    help="comma list of candidate sources: mls (the Lead Tracker sheet) and/or parcels (statewide parcel layer)")
     ro = sub.add_parser("run-once", help="quote the next pending queue row on both portals and write one result row")
     ro.add_argument("--jitter-minutes", type=float, default=0.0, help="sleep a random 0..N minutes first")
     ro.add_argument("--pause-on-error", action="store_true",
@@ -105,15 +107,17 @@ def cmd_build_queue(cfg, args) -> int:
     zips = [z for z, _ in zip_rows] if args.zips == "all" else [z.strip() for z in args.zips.split(",") if z.strip()]
     store = SheetStore.from_config(cfg)
     lookup = LookupService(cfg.cache_dir / "lookups.json")
+    sources = tuple(s.strip() for s in args.sources.split(",") if s.strip())
     report = build_queue(store, lookup, zips, backups=args.backups, today=datetime.now().strftime("%Y-%m-%d"),
-                         zip_counties=zip_counties, limit_zips=args.limit)
-    log.info("build-queue: added %d rows over %d ZIPs (%d lookups)", report.added, len(report.zips_processed), report.lookups)
+                         zip_counties=zip_counties, limit_zips=args.limit, sources=sources)
+    log.info("build-queue: added %d rows over %d ZIPs (%d lookups, %d parcel queries, %d lookup errors)", report.added,
+             len(report.zips_processed), report.lookups, report.parcel_queries, report.lookup_errors)
     if report.zips_without_ae:
         log.info("no AE candidate: %s", ", ".join(report.zips_without_ae))
     if report.zips_without_x:
         log.info("no X candidate: %s", ", ".join(report.zips_without_x))
     if report.zips_without_candidates:
-        log.info("no usable MLS rows: %d ZIPs (first: %s)", len(report.zips_without_candidates),
+        log.info("no usable candidates from any source: %d ZIPs (first: %s)", len(report.zips_without_candidates),
                  ", ".join(report.zips_without_candidates[:15]))
     return 0
 

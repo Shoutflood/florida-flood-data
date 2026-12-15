@@ -17,6 +17,7 @@ log = logging.getLogger("quote_bot.picker")
 
 BUCKETS = ("AE", "X")
 MAX_LOOKUPS_PER_ZIP = 10
+SOURCES = ("mls", "parcels")
 
 
 @dataclass
@@ -24,6 +25,7 @@ class BuildReport:
     added: int = 0
     lookups: int = 0
     lookup_errors: int = 0
+    parcel_queries: int = 0
     zips_processed: list[str] = field(default_factory=list)
     zips_without_ae: list[str] = field(default_factory=list)
     zips_without_x: list[str] = field(default_factory=list)
@@ -49,9 +51,34 @@ def _enough(ae: list, x: list, needed: dict[str, list[int]]) -> bool:
         return False
     if len(ae) < len(needed["AE"]):
         return False
-    if needed["AE"] and not any((c.subtype or "").upper() != COASTAL_SUBTYPE for _, _, c in ae):
+    if needed["AE"] and not any((c.subtype or "").upper() != COASTAL_SUBTYPE for _, _, c, _ in ae):
         return False  # keep looking for an inland AE example
     return True
+
+
+def _source_ref(row) -> str:
+    sheet_row = getattr(row, "sheet_row", None)
+    return f"mls:{sheet_row}" if sheet_row is not None else getattr(row, "source_ref", "parcel")
+
+
+def _classify_candidates(rows, classify, source, ae, x, needed, known, report, zip_code):
+    """Run lookups over `rows` until both buckets are satisfied; append (row, geo, cls, source) to ae / x."""
+    for row in rows[:MAX_LOOKUPS_PER_ZIP]:
+        if _enough(ae, x, needed):
+            break
+        if address_key(row.address, row.city, row.state, row.zip) in known:
+            continue
+        report.lookups += 1
+        try:
+            geo, cls = classify(row)
+        except Exception as exc:  # one flaky lookup must not sink the batch
+            report.lookup_errors += 1
+            log.warning("lookup failed for a %s candidate: %s", zip_code, exc)
+            continue
+        if geo is None or cls is None or cls.bucket is None:
+            continue
+        known.add(address_key(row.address, row.city, row.state, row.zip))
+        (ae if cls.bucket == "AE" else x).append((row, geo, cls, source))
 
 
 def build_queue(
@@ -63,12 +90,14 @@ def build_queue(
     today: str,
     zip_counties: dict[str, str] | None = None,
     limit_zips: int | None = None,
-    source: str = "mls",
+    sources: tuple[str, ...] = SOURCES,
 ) -> BuildReport:
+    """MLS rows first; when a ZIP still lacks a bucket and "parcels" is enabled, ask the statewide parcel layer."""
     report = BuildReport()
     by_zip: dict[str, list[MlsRow]] = defaultdict(list)
-    for row in filter_rows(store.read_mls_values()):
-        by_zip[row.zip].append(row)
+    if "mls" in sources:
+        for row in filter_rows(store.read_mls_values()):
+            by_zip[row.zip].append(row)
 
     have = {(str(q["zip"]), q["bucket"], int(q["priority"])) for q in store.list_queue()}
     known = store.existing_private_addresses()
@@ -82,22 +111,18 @@ def build_queue(
             continue
         report.zips_processed.append(zip_code)
 
-        candidates = [r for r in by_zip.get(zip_code, []) if address_key(r.address, r.city, r.state, r.zip) not in known]
-        ae: list[tuple[MlsRow, GeoPoint, Classification]] = []
-        x: list[tuple[MlsRow, GeoPoint, Classification]] = []
-        for row in candidates[:MAX_LOOKUPS_PER_ZIP]:
-            if _enough(ae, x, needed):
-                break
-            report.lookups += 1
+        ae: list[tuple] = []
+        x: list[tuple] = []
+        _classify_candidates(by_zip.get(zip_code, []), lookup.classify_address, "mls", ae, x, needed, known, report, zip_code)
+        if "parcels" in sources and not _enough(ae, x, needed):
+            report.parcel_queries += 1
             try:
-                geo, cls = lookup.classify_address(row)
-            except Exception as exc:  # one flaky lookup must not sink the batch
+                parcels = lookup.parcel_candidates(zip_code)
+            except Exception as exc:  # the parcel layer is slow and flaky; move on to the next ZIP
                 report.lookup_errors += 1
-                log.warning("lookup failed for a %s candidate: %s", zip_code, exc)
-                continue
-            if geo is None or cls is None or cls.bucket is None:
-                continue
-            (ae if cls.bucket == "AE" else x).append((row, geo, cls))
+                log.warning("parcel query failed for %s: %s", zip_code, exc)
+                parcels = []
+            _classify_candidates(parcels, lookup.classify_parcel, "parcel", ae, x, needed, known, report, zip_code)
 
         if not ae and not x:
             report.zips_without_candidates.append(zip_code)
@@ -108,14 +133,14 @@ def build_queue(
             report.zips_without_x.append(zip_code)
 
         ae.sort(key=lambda t: ae_sort_key(t[2]))
-        picks: list[tuple[int, str, MlsRow, GeoPoint, Classification]] = []
+        picks: list[tuple] = []
         for bucket, found in (("AE", ae), ("X", x)):
-            for priority, (row, geo, cls) in zip(needed[bucket], found):
-                picks.append((priority, bucket, row, geo, cls))
+            for priority, (row, geo, cls, source) in zip(needed[bucket], found):
+                picks.append((priority, bucket, row, geo, cls, source))
         picks.sort(key=lambda t: (t[0], BUCKETS.index(t[1])))
 
         queue_rows, private_rows = [], []
-        for priority, bucket, row, geo, cls in picks:
+        for priority, bucket, row, geo, cls, source in picks:
             row_id = f"{zip_code}-{bucket}-{priority}"
             queue_rows.append(QueueItem(
                 row_id=row_id, zip=zip_code, county=_county_name(geo, zip_code, zip_counties),
@@ -126,10 +151,9 @@ def build_queue(
             ).to_row())
             private_rows.append(PrivateRow(
                 row_id=row_id, address=row.address, city=row.city, state=row.state, zip=row.zip,
-                source_ref=f"{source}:{row.sheet_row}", added_on=today,
+                source_ref=_source_ref(row), added_on=today,
             ).to_row())
             have.add((zip_code, bucket, priority))
-            known.add(address_key(row.address, row.city, row.state, row.zip))
         store.append_private(private_rows)
         store.append_queue(queue_rows)
         report.added += len(queue_rows)

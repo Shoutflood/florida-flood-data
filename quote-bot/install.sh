@@ -14,7 +14,8 @@ mkdir -p secrets logs cache chrome-profile
 
 mkdir -p "$HOME/Library/LaunchAgents"
 sed "s#__PROJECT_DIR__#$PROJECT_DIR#g" launchd/com.shoutflood.quotebot.plist > "$HOME/Library/LaunchAgents/com.shoutflood.quotebot.plist"
-chmod +x run.sh
+sed "s#__PROJECT_DIR__#$PROJECT_DIR#g" launchd/com.shoutflood.quotebot.queue.plist > "$HOME/Library/LaunchAgents/com.shoutflood.quotebot.queue.plist"
+chmod +x run.sh queue.sh
 
 cat <<MSG
 
@@ -24,8 +25,10 @@ Installed. Next steps (see README.md):
   3. .venv/bin/python -m quote_bot login          (sign in to both portals by hand in the window that opens)
   4. .venv/bin/python -m quote_bot build-queue --zips 33584,33565 --backups 1
   5. .venv/bin/python -m quote_bot run-once --pause-on-error   (watch the first runs)
-  6. When runs look right, turn on the hourly job:
+  6. When runs look right, turn on the hourly job and the nightly queue builder:
        launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.shoutflood.quotebot.plist
-     To stop it:
+       launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/com.shoutflood.quotebot.queue.plist
+     To stop them:
        launchctl bootout gui/\$(id -u)/com.shoutflood.quotebot
+       launchctl bootout gui/\$(id -u)/com.shoutflood.quotebot.queue
 MSG

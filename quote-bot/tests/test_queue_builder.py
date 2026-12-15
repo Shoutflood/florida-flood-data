@@ -34,6 +34,12 @@ class FakeLookup:
         self.calls.append(row.address)
         return self.table.get(row.address, (None, None))
 
+    def parcel_candidates(self, zip_code):
+        return []  # these tests model an MLS-only world
+
+    def classify_parcel(self, row):
+        raise AssertionError("no parcels in this fake")
+
 
 def seeded_store():
     store, client = fake_store()
@@ -266,3 +272,89 @@ def test_lookup_service_classifies_a_parcel_from_its_centroid_and_bounding_box(t
     # cached: a second call makes no requests
     svc.classify_parcel(row)
     assert len(calls) == 2
+
+
+def _parcel(address, zip_code="33101", x=-80.2, y=25.78):
+    from quote_bot.picker.parcels import ParcelRow
+    return ParcelRow(address=address, city="MIAMI", state="FL", zip=zip_code, year_built=1988, sqft=1450, lot_sqft=7200,
+                     rings=[[[x, y], [x + 0.001, y], [x + 0.001, y + 0.001], [x, y + 0.001], [x, y]]],
+                     x=x + 0.0005, y=y + 0.0005, bbox=(x, y, x + 0.001, y + 0.001))
+
+
+class ParcelLookup:
+    """Stands in for LookupService: MLS rows get nothing, parcels classify by address prefix."""
+
+    def __init__(self, parcels_by_zip):
+        self.parcels_by_zip = parcels_by_zip
+        self.parcel_queries = []
+
+    def classify_address(self, row):
+        return None, None
+
+    def parcel_candidates(self, zip_code):
+        self.parcel_queries.append(zip_code)
+        if isinstance(self.parcels_by_zip.get(zip_code), Exception):
+            raise self.parcels_by_zip[zip_code]
+        return self.parcels_by_zip.get(zip_code, [])
+
+    def classify_parcel(self, row):
+        from quote_bot.models import Classification, GeoPoint
+        geo = GeoPoint(x=row.x, y=row.y, county=None, score=100.0, addr_type="Parcel")
+        if row.address.startswith("AE"):
+            return geo, Classification("AE", "AE", "", 8.0, "ok")
+        if row.address.startswith("X"):
+            return geo, Classification("X", "X", "AREA OF MINIMAL FLOOD HAZARD", None, "ok")
+        return geo, Classification(None, "X", "", None, "AE inside the parcel box")
+
+
+def test_parcels_fill_a_zip_the_mls_sheet_cannot(tmp_path):
+    store, client = fake_store()
+    client.tabs[("M", "📋 Lead Tracker")] = [["h"] * 13, ["h"] * 13]  # no MLS rows at all
+    lookup = ParcelLookup({"33101": [_parcel("AE 1 Bay Rd"), _parcel("X 2 Dry St"), _parcel("BAD 3 Edge Ln"), _parcel("X 4 High St")]})
+    report = build_queue(store, lookup, ["33101"], backups=1, today="2026-12-15", zip_counties={"33101": "Miami-Dade County"})
+    queue = store.list_queue()
+    assert [(q["row_id"], q["source"], q["status"]) for q in queue] == [
+        ("33101-AE-1", "parcel", "pending"), ("33101-X-1", "parcel", "pending"), ("33101-X-2", "parcel", "backup")]
+    assert queue[0]["county"] == "Miami-Dade" and queue[0]["city"] == "Miami" and queue[0]["sqft"] == 1450
+    private = store.list_private()
+    assert [p["address"] for p in private] == ["AE 1 Bay Rd", "X 2 Dry St", "X 4 High St"]
+    assert all(p["source_ref"] == "parcel" for p in private)
+    assert report.added == 3 and report.parcel_queries == 1 and lookup.parcel_queries == ["33101"]
+
+
+def test_parcels_are_not_queried_when_mls_already_fills_the_zip_or_when_disabled(tmp_path):
+    store, client = fake_store()
+    client.tabs[("M", "📋 Lead Tracker")] = [["h"] * 13, ["h"] * 13]
+    lookup = ParcelLookup({"33101": [_parcel("AE 1 Bay Rd")]})
+    build_queue(store, lookup, ["33101"], backups=0, today="2026-12-15", sources=("mls",))
+    assert lookup.parcel_queries == [] and store.list_queue() == []
+
+
+def test_a_failing_parcel_query_is_counted_and_does_not_sink_the_batch(tmp_path):
+    store, client = fake_store()
+    client.tabs[("M", "📋 Lead Tracker")] = [["h"] * 13, ["h"] * 13]
+    lookup = ParcelLookup({"33101": RuntimeError("parcel layer error: 400"), "33102": [_parcel("X 9 Ok St", zip_code="33102")]})
+    report = build_queue(store, lookup, ["33101", "33102"], backups=0, today="2026-12-15")
+    assert report.lookup_errors == 1 and [q["row_id"] for q in store.list_queue()] == ["33102-X-1"]
+    assert "33101" in report.zips_without_candidates
+
+
+def test_lookup_service_parcel_candidates_geocodes_the_zip_once_and_retries_the_layer(tmp_path):
+    from quote_bot.picker.lookup import LookupService
+
+    calls = {"zip": 0, "parcels": 0}
+
+    def zip_fn(zip_code, *, session=None):
+        calls["zip"] += 1
+        return (-80.2, 25.78)
+
+    def parcels_fn(x, y, zip_code, *, session=None):
+        calls["parcels"] += 1
+        if calls["parcels"] == 1:
+            raise RuntimeError("parcel layer returned an empty body")
+        return [_parcel("X 1 Dry St")]
+
+    svc = LookupService(tmp_path / "cache.json", zip_fn=zip_fn, parcels_fn=parcels_fn, sleep=lambda s: None)
+    assert [r.address for r in svc.parcel_candidates("33101")] == ["X 1 Dry St"]
+    svc.parcel_candidates("33101")
+    assert calls == {"zip": 1, "parcels": 3}  # ZIP centre cached; the layer itself is asked each time
