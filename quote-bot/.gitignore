@@ -1,0 +1,11 @@
+.env
+secrets/
+chrome-profile/
+logs/
+cache/
+state.json
+state.*
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
