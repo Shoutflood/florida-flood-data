@@ -55,7 +55,7 @@ def address_key(address: str, city: str, state: str, zip_code: str) -> str:
 
 
 class SheetsClient(Protocol):
-    def values(self, spreadsheet_id: str, a1: str) -> list[list]: ...
+    def values(self, spreadsheet_id: str, a1: str, *, unformatted: bool = False) -> list[list]: ...
     def append(self, spreadsheet_id: str, a1: str, rows: list[list]) -> None: ...
     def update(self, spreadsheet_id: str, a1: str, rows: list[list]) -> None: ...
     def clear(self, spreadsheet_id: str, a1: str) -> None: ...
@@ -75,8 +75,9 @@ class GspreadClient:
             self._sheets[spreadsheet_id] = self._gc.open_by_key(spreadsheet_id)
         return self._sheets[spreadsheet_id]
 
-    def values(self, spreadsheet_id: str, a1: str) -> list[list]:
-        return self._sheet(spreadsheet_id).values_get(a1).get("values", [])
+    def values(self, spreadsheet_id: str, a1: str, *, unformatted: bool = False) -> list[list]:
+        params = {"valueRenderOption": "UNFORMATTED_VALUE"} if unformatted else None
+        return self._sheet(spreadsheet_id).values_get(a1, params=params).get("values", [])
 
     def append(self, spreadsheet_id: str, a1: str, rows: list[list]) -> None:
         self._sheet(spreadsheet_id).values_append(
@@ -110,8 +111,9 @@ class SheetStore:
     def _last_col(self, tab: str) -> str:
         return col_letter(len(TAB_COLUMNS[tab]))
 
-    def _rows(self, tab: str) -> list[dict]:
-        values = self.client.values(self.results_sheet_id, f"{tab}!A2:{self._last_col(tab)}")
+    def _rows(self, tab: str, *, unformatted: bool = False) -> list[dict]:
+        """unformatted=True returns numbers as numbers (for rows that will be written back), not "3,231"."""
+        values = self.client.values(self.results_sheet_id, f"{tab}!A2:{self._last_col(tab)}", unformatted=unformatted)
         return values_to_rows(values, TAB_COLUMNS[tab])
 
     def _append(self, tab: str, rows: list[Mapping]) -> None:
@@ -155,8 +157,8 @@ class SheetStore:
         raise KeyError(f"queue row {row_id} not found")
 
     # -- private ---------------------------------------------------------------
-    def list_private(self) -> list[dict]:
-        return self._rows("private")
+    def list_private(self, *, unformatted: bool = False) -> list[dict]:
+        return self._rows("private", unformatted=unformatted)
 
     def append_private(self, rows: list[Mapping]) -> None:
         self._append("private", rows)
@@ -174,8 +176,8 @@ class SheetStore:
         return {address_key(r["address"], r["city"], r["state"], str(r["zip"])) for r in self.list_private()}
 
     # -- results ---------------------------------------------------------------
-    def list_results(self) -> list[dict]:
-        return self._rows("results")
+    def list_results(self, *, unformatted: bool = False) -> list[dict]:
+        return self._rows("results", unformatted=unformatted)
 
     def append_result(self, row: Mapping) -> None:
         self._append("results", [row])

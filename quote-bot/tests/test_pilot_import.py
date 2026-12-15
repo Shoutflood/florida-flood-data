@@ -70,3 +70,36 @@ def test_import_replaces_seed_and_earlier_pilot_rows_but_keeps_bot_rows():
     assert store.list_results()[1]["county"] == "Pinellas"
     assert [p["row_id"] for p in store.list_private()] == ["33584-AE-1", "PILOT-001", "PILOT-002"]
     assert report.imported == 2 and report.skipped == 2 and report.replaced == 2
+
+
+def test_hand_typed_notes_are_scrubbed_of_addresses_before_they_reach_results():
+    csv_text = (
+        "County,City,Zip,Zone Type,Address,Wright NFIP,Neptune,Notes\n"
+        "Pinellas,Largo,33770,AE,100 Main St,3231,5474.49,Owner Jane Doe at 100 Main St in Largo; neighbor 102 Main Street flooded\n"
+    )
+    rows, _ = parse_pilot_csv(csv_text)
+    results, private = to_rows(rows, today="2026-12-15", pilot_date="2026-12-14")
+    note = results[0]["notes"]
+    assert "100 Main St" not in note and "102 Main Street" not in note and "Largo" not in note
+    assert "<addr>" in note and "Hand pilot" in note
+    assert private[0]["address"] == "100 Main St"
+
+
+def test_two_headers_for_the_same_column_prefer_the_exact_name_or_refuse():
+    both = "County,Zip,Zone Type,FEMA Zone,Wright NFIP\nPinellas,33770,X?,X,689\n"
+    rows, report = parse_pilot_csv(both)
+    assert rows == [] and report.skipped == 1  # Zone Type (the exact column) wins, so the X? skip rule fires
+    assert any("FEMA Zone" in u for u in report.ignored_headers)
+    neither = "County,Zip,Zone,FEMA Zone,Wright NFIP\nPinellas,33770,X,X,689\n"
+    with pytest.raises(PilotImportError, match="Zone"):
+        parse_pilot_csv(neither)
+
+
+def test_import_keeps_the_bot_rows_numbers_as_numbers():
+    store, client = fake_store()
+    client.formatted_numbers = True
+    store.append_result({"row_id": "33584-AE-1", "wright_nfip": 3231, "bfe": 8.5, "zip": "33584", "status": "ok"})
+    import_pilot(store, CSV, today="2026-12-15", pilot_date="2026-12-14")
+    header = client.tabs[("R", "results")][0]
+    bot = next(r for r in client.tabs[("R", "results")][1:] if r[0] == "33584-AE-1")
+    assert bot[header.index("wright_nfip")] == 3231 and bot[header.index("bfe")] == 8.5

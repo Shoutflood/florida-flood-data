@@ -23,7 +23,10 @@ class FakeLoc:
         return self
 
     def count(self):
-        return 1 if self.spec.get("present", True) else 0
+        present = self.spec.get("present", True)
+        if callable(present):  # e.g. a Bind button that only shows after a few polls
+            present = present()
+        return 1 if present else 0
 
     def is_visible(self):
         return self.spec.get("visible", True) and self.count() == 1

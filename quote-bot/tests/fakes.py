@@ -15,6 +15,8 @@ class FakeClient:
         self.results_id = results_id
         self.mls_id = mls_id
         self.tabs: dict[tuple[str, str], list[list]] = {}
+        self.formatted_numbers = False  # True: plain reads return numbers the way the API formats them ("3,231")
+        self.reads: list[tuple[str, bool]] = []
         headers = headers if headers is not None else {
             "results": list(sheets.RESULTS_COLUMNS),
             "queue": list(sheets.QUEUE_COLUMNS),
@@ -29,10 +31,14 @@ class FakeClient:
         assert m, a1
         return m.group("tab"), int(m.group("row") or 1), m.group("erow")
 
-    def values(self, spreadsheet_id: str, a1: str) -> list[list]:
+    def values(self, spreadsheet_id: str, a1: str, *, unformatted: bool = False) -> list[list]:
         tab, start_row, _ = self._parse(a1)
+        self.reads.append((a1, unformatted))
         rows = self.tabs.get((spreadsheet_id, tab), [])
-        return [list(r) for r in rows[start_row - 1:]]
+        out = [list(r) for r in rows[start_row - 1:]]
+        if self.formatted_numbers and not unformatted:
+            out = [[f"{v:,}" if isinstance(v, (int, float)) and not isinstance(v, bool) else v for v in r] for r in out]
+        return out
 
     def append(self, spreadsheet_id: str, a1: str, rows: list[list]) -> None:
         tab, _, _ = self._parse(a1)

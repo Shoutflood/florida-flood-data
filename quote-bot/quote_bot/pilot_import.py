@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 
 from quote_bot.models import CarrierQuote, NeptuneResult, RocketResult
+from quote_bot.privacy import scrub_text
 from quote_bot.results import derive
 from quote_bot.sheets import RESULTS_COLUMNS
 
@@ -75,11 +76,35 @@ class PilotReport:
     replaced: int = 0
     unmapped: list[str] = field(default_factory=list)
     skipped_rows: list[str] = field(default_factory=list)
+    ignored_headers: list[str] = field(default_factory=list)
+
+
+def _slug(header: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", (header or "").strip().lower()).strip("_")
 
 
 def normalize_header(header: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "_", (header or "").strip().lower()).strip("_")
-    return ALIASES.get(slug, slug)
+    return ALIASES.get(_slug(header), _slug(header))
+
+
+def resolve_headers(header: list[str], report: PilotReport) -> list[str]:
+    """Map every header to its column key. Two headers for one key: the exactly named one wins and the
+    alias is ignored (reported); two aliases for one key is an error, since last-one-wins could hide the
+    X?/AE* skip rule."""
+    keys = [normalize_header(h) for h in header]
+    for key in {k for k in keys if k}:
+        idxs = [i for i, k in enumerate(keys) if k == key]
+        if len(idxs) < 2:
+            continue
+        exact = [i for i in idxs if _slug(header[i]) == key]
+        names = ", ".join(repr(header[i]) for i in idxs)
+        if len(exact) != 1:
+            raise PilotImportError(f"columns {names} all mean {key!r}; keep one of them")
+        for i in idxs:
+            if i != exact[0]:
+                report.ignored_headers.append(f"{header[i]} (duplicate of {header[exact[0]]})")
+                keys[i] = ""
+    return keys
 
 
 def parse_money(text: str | None) -> tuple[float | None, bool]:
@@ -108,7 +133,7 @@ def parse_pilot_csv(text: str) -> tuple[list[dict], PilotReport]:
         header = next(reader)
     except StopIteration:
         raise PilotImportError("the CSV is empty")
-    keys = [normalize_header(h) for h in header]
+    keys = resolve_headers(header, report)
     missing = [c for c in REQUIRED if c not in keys]
     if missing:
         raise PilotImportError(f"CSV is missing required columns {missing}; found {sorted(set(keys))}")
@@ -162,7 +187,8 @@ def to_rows(rows: list[dict], *, today: str, pilot_date: str, start: int = 1) ->
             row_id=row_id, run_date=row.get("run_date") or pilot_date, county=row.get("county", ""),
             city=row.get("city", ""), zip=_digits(row.get("zip"))[:5], fema_zone=zone,
             zone_subtype=row.get("zone_subtype", ""), bfe=row.get("bfe", ""), status="ok",
-            notes="; ".join(n for n in (f"Hand pilot {pilot_date}", row.get("notes", "")) if n),
+            notes="; ".join(n for n in (f"Hand pilot {pilot_date}",
+                                        scrub_text(row.get("notes", ""), (row.get("address", ""), row.get("city", "")))) if n),
         )
         result.update(derive(rocket, neptune, zone))
         results.append(result)
@@ -181,11 +207,11 @@ def _is_seed(row_id: str) -> bool:
 def import_pilot(store, text: str, *, today: str, pilot_date: str) -> PilotReport:
     rows, report = parse_pilot_csv(text)
     results, private = to_rows(rows, today=today, pilot_date=pilot_date)
-    existing = store.list_results()
+    existing = store.list_results(unformatted=True)  # numbers stay numbers when written back
     keep = [r for r in existing if not _is_seed(r.get("row_id", ""))]
     report.replaced = len(existing) - len(keep)
     store.rewrite_results(keep + results)
-    keep_private = [p for p in store.list_private() if not _is_seed(p.get("row_id", ""))]
+    keep_private = [p for p in store.list_private(unformatted=True) if not _is_seed(p.get("row_id", ""))]
     store.rewrite_private(keep_private + private)
     report.imported = len(results)
     return report

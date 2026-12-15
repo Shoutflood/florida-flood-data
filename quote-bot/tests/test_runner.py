@@ -19,13 +19,13 @@ def fake_browser(cfg):
     yield Session()
 
 
-def rocket_ok(page, job, rules, *, logs_dir):
+def rocket_ok(page, job, rules, *, logs_dir, **kw):
     return RocketResult(app_id="RMGA000777", year_built="2000", sqft="1296", construction="Frame", stories="1",
                         foundation="Slab", quotes=[CQ("Wright NFIP", 612.0, "W1", False), CQ("Sterling", 341.0, "S1", False),
                                                    CQ("CAT Coverage", 0.0, None, True)])
 
 
-def neptune_ok(page, job, rules, *, construction, logs_dir):
+def neptune_ok(page, job, rules, *, construction, logs_dir, **kw):
     neptune_ok.constructions.append(construction)
     return NeptuneResult(quote_no="FL6348000001", premium=514.36, zone="AE", year_built="2000", sqft="1296", stories="1")
 
@@ -187,15 +187,18 @@ def test_row_id_runs_that_queue_row_instead_of_the_first_pending_one(tmp_path):
     assert statuses["33584-X-1"] == "used" and statuses["33584-AE-1"] == "pending"
 
 
-def test_row_id_can_pick_a_backup_row_and_reports_an_unknown_one(tmp_path):
+def test_row_id_refuses_backup_rows_and_names_the_pending_one(tmp_path):
+    """Running a backup while its primary is still pending would quote the same ZIP and bucket twice."""
     store, cfg, state, sent, notifier = setup(tmp_path)
     outcome = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
                        notifier=notifier, today="2026-12-15", now="x", row_id="33584-AE-2")
-    assert outcome.status == "ok" and outcome.row_id == "33584-AE-2"
+    assert outcome.status == "row_not_pending" and outcome.row_id == "33584-AE-2"
+    assert "33584-AE-1" in outcome.notes
     missing = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
                        notifier=notifier, today="2026-12-15", now="x", row_id="99999-X-1")
     assert missing.status == "row_not_found" and missing.row_id == "99999-X-1"
-    assert len(store.list_results()) == 1
+    assert store.list_results() == []
+    assert {q["row_id"]: q["status"] for q in store.list_queue()}["33584-AE-2"] == "backup"
 
 
 def test_empty_queue(tmp_path):
@@ -263,6 +266,23 @@ def test_neptune_gets_the_county_default_construction_when_rocket_failed(tmp_pat
     assert neptune_ok.constructions == ["Masonry"]  # Hillsborough is not Panhandle
     row = store.list_results()[0]
     assert row["construction"] == "Masonry" and row["construction_source"] == "assumed"
+
+
+def test_neptune_is_asked_to_match_rockets_square_footage(tmp_path):
+    seen = {}
+
+    def rocket_1450(page, job, rules, *, logs_dir, **kw):
+        r = rocket_ok(page, job, rules, logs_dir=logs_dir)
+        r.sqft = "1450"
+        return r
+
+    def neptune_spy(page, job, rules, *, construction, logs_dir, sqft_target=None, **kw):
+        seen["sqft_target"] = sqft_target
+        return neptune_ok(page, job, rules, construction=construction, logs_dir=logs_dir)
+
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    run(store, cfg, state, notifier, rocket=rocket_1450, neptune=neptune_spy)
+    assert seen["sqft_target"] == 1450
 
 
 def test_job_carries_the_county_sqft(tmp_path):

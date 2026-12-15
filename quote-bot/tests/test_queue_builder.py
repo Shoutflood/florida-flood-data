@@ -1,3 +1,4 @@
+import pytest
 import json
 
 from quote_bot.models import Classification, GeoPoint, MlsRow
@@ -29,6 +30,13 @@ class FakeLookup:
     def __init__(self, table):
         self.table = table
         self.calls = []
+        self.tried = {}
+
+    def last_tried(self, zip_code):
+        return self.tried.get(zip_code)
+
+    def mark_tried(self, zip_code, today):
+        self.tried[zip_code] = today
 
     def classify_address(self, row: MlsRow):
         self.calls.append(row.address)
@@ -223,7 +231,6 @@ def test_lookup_service_raises_and_does_not_cache_after_repeated_failures(tmp_pa
     svc = LookupService(tmp_path / "lookups.json", geocode_fn=lambda *a, **k: point(), zones_fn=dead_zones,
                         sleep=lambda s: None, retry_attempts=3)
     row = MlsRow(3, "Single Family Residence", "20 River Rd", "SEFFNER", "FL", "33584", 2000, 1400)
-    import pytest
     with pytest.raises(ConnectionError):
         svc.classify_address(row)
     assert svc.cache == {}
@@ -287,6 +294,13 @@ class ParcelLookup:
     def __init__(self, parcels_by_zip):
         self.parcels_by_zip = parcels_by_zip
         self.parcel_queries = []
+        self.tried = {}
+
+    def last_tried(self, zip_code):
+        return self.tried.get(zip_code)
+
+    def mark_tried(self, zip_code, today):
+        self.tried[zip_code] = today
 
     def classify_address(self, row):
         return None, None
@@ -361,3 +375,66 @@ def test_lookup_service_parcel_candidates_geocodes_the_zip_once_and_retries_the_
     assert [r.address for r in rows] == ["X 1 Dry St"] and rows[0].city == "Miami"
     svc.parcel_candidates("33101")
     assert calls == {"zip": 1, "parcels": 3}  # ZIP centre cached; the layer itself is asked each time
+
+
+def test_known_addresses_do_not_use_up_the_lookup_budget(tmp_path):
+    """Regression: the first ten parcels are already queued; the fresh ones behind them must still be looked up."""
+    from quote_bot.picker.queue_builder import MAX_LOOKUPS_PER_ZIP
+    store, _ = fake_store()
+    old = [_parcel(f"X {i} Old St") for i in range(MAX_LOOKUPS_PER_ZIP)]
+    store.append_private([{"row_id": f"33101-X-{i + 10}", "address": r.address, "city": r.city, "state": r.state, "zip": r.zip}
+                          for i, r in enumerate(old)])
+    fresh = [_parcel("X 1 New St"), _parcel("AE 2 New St")]
+    lookup = ParcelLookup({"33101": old + fresh})
+    report = build_queue(store, lookup, ["33101"], backups=0, today="2026-12-15", sources=("parcels",))
+    assert report.added == 2 and report.lookups == 2
+    assert {q["bucket"] for q in store.list_queue()} == {"AE", "X"}
+
+
+def test_limit_chunks_rotate_through_zips_least_recently_tried_first(tmp_path):
+    """A ZIP that can never fill its AE slot must not block the nightly chunk from reaching the next ZIPs."""
+    store, _ = fake_store()
+    lookup = ParcelLookup({"33101": [_parcel("X 1 Dry St")], "33102": [_parcel("X 2 Dry St", zip_code="33102")],
+                           "33103": [_parcel("X 3 Dry St", zip_code="33103")]})
+    zips = ["33101", "33102", "33103"]
+    first = build_queue(store, lookup, zips, backups=0, today="2026-12-15", limit_zips=1, sources=("parcels",))
+    second = build_queue(store, lookup, zips, backups=0, today="2026-12-16", limit_zips=1, sources=("parcels",))
+    third = build_queue(store, lookup, zips, backups=0, today="2026-12-17", limit_zips=1, sources=("parcels",))
+    fourth = build_queue(store, lookup, zips, backups=0, today="2026-12-18", limit_zips=1, sources=("parcels",))
+    assert (first.zips_processed, second.zips_processed, third.zips_processed) == (["33101"], ["33102"], ["33103"])
+    assert fourth.zips_processed == ["33101"]  # all tried once: back to the oldest
+    assert lookup.tried == {"33101": "2026-12-18", "33102": "2026-12-16", "33103": "2026-12-17"}
+
+
+def test_lookup_service_remembers_when_a_zip_was_tried(tmp_path):
+    from quote_bot.picker.lookup import LookupService
+    svc = LookupService(tmp_path / "cache.json", sleep=lambda s: None)
+    assert svc.last_tried("33101") is None
+    svc.mark_tried("33101", "2026-12-15")
+    again = LookupService(tmp_path / "cache.json", sleep=lambda s: None)
+    assert again.last_tried("33101") == "2026-12-15" and again.last_tried("00000") is None
+
+
+def test_classify_parcel_rejects_and_does_not_cache_when_the_box_query_returns_nothing(tmp_path):
+    """The box always contains the X centroid just looked up, so an empty answer is a FEMA hiccup, not 'all X'."""
+    from quote_bot.models import Zone
+    from quote_bot.picker.lookup import LookupService
+
+    calls = []
+
+    def zones_fn(x, y, *, distance_m=None, session=None):
+        return [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None)]
+
+    def envelope_fn(box, *, session=None):
+        calls.append(box)
+        return []
+
+    svc = LookupService(tmp_path / "cache.json", geocode_fn=lambda *a, **k: None, zones_fn=zones_fn,
+                        envelope_fn=envelope_fn, sleep=lambda s: None)
+    row = _parcel("X 1 Dry St")
+    with pytest.raises(Exception):
+        svc.classify_parcel(row)
+    assert len(calls) == 3  # retried like any other flaky lookup
+    with pytest.raises(Exception):
+        svc.classify_parcel(row)
+    assert len(calls) == 6  # nothing was cached

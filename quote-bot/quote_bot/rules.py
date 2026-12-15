@@ -39,7 +39,7 @@ def parse_sqft(text: str | None) -> int | None:
 
 def sqft_override(prefill: str | None, county_sqft: int | None) -> int | None:
     """The county figure to type into a portal when its pre-fill is missing or outside 1,200-1,700; else None."""
-    if county_sqft is None:
+    if county_sqft is None or prefill is None:  # None: the form has no such field; nothing to type into
         return None
     shown = parse_sqft(prefill)
     if shown is not None and MIN_SQFT <= shown <= MAX_SQFT:

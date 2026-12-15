@@ -120,6 +120,19 @@ class LookupService:
             row.city = fix_city(row.city, zip_city)
         return [row for row in rows if row.city]
 
+    def last_tried(self, zip_code: str) -> str | None:
+        return (self.cache.get("zip_tried") or {}).get(zip_code)
+
+    def mark_tried(self, zip_code: str, today: str) -> None:
+        self.cache.setdefault("zip_tried", {})[zip_code] = today
+        self._save()
+
+    def _box_zones(self, box, *, session=None):
+        zones = self.envelope_fn(box, session=session)
+        if not zones:  # the box holds the X centroid just looked up, so an empty answer is a FEMA hiccup
+            raise RuntimeError("FEMA returned no zones for the parcel box")
+        return zones
+
     def classify_parcel(self, row: ParcelRow) -> tuple[GeoPoint, Classification]:
         """Parcel source: zone at the centroid, then every zone in the parcel's bounding box (X must be all X)."""
         key = address_key(row.address, row.city, row.state, row.zip)
@@ -130,7 +143,7 @@ class LookupService:
         self.sleep(self.pause_s)
         box_zones = []
         if self._is_minimal_x(point_zones):
-            box_zones = self._call(self.envelope_fn, tuple(row.bbox), session=self.session)
+            box_zones = self._call(self._box_zones, tuple(row.bbox), session=self.session)
             self.sleep(self.pause_s)
         return self._remember(key, geo, classify(point_zones, box_zones, strict_x=True))
 

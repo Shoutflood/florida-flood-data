@@ -26,5 +26,6 @@ def test_sqft_override_only_when_the_prefill_is_outside_the_band():
     assert sqft_override("1750", 1600) == 1600
     assert sqft_override("1,497", 1497) is None          # in band: accept the portal
     assert sqft_override("1450", 1300) is None           # in band even though it differs from the county
-    assert sqft_override("", 1381) == 1381               # blank pre-fill: enter the county figure
+    assert sqft_override("", 1381) == 1381               # blank pre-fill: enter the county figure (the portal needs one)
+    assert sqft_override(None, 1381) is None             # field not found on this form: nothing to type into
     assert sqft_override("1048", None) is None           # nothing to enter without a county figure

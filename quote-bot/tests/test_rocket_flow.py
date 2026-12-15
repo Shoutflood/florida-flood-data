@@ -93,3 +93,12 @@ def test_rocket_picks_construction_from_a_custom_dropdown_too():
     i_field = page.events.index(("click", "Construction Type"))
     assert ("click", "Masonry") in page.events[i_field:]
     assert result.construction == "Masonry" and result.construction_source == "assumed"
+
+
+def test_a_form_without_a_square_footage_field_still_quotes_and_says_so():
+    page = rocket_page()
+    page.fields["Square Footage"]["present"] = False
+    result, _ = run(page)
+    assert result.sqft is None and result.sqft_source == "portal"
+    assert any("square footage" in n.lower() and "not found" in n.lower() for n in result.notes)
+    assert result.quotes  # the run went through to the quotes

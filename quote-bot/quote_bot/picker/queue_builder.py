@@ -63,11 +63,10 @@ def _source_ref(row) -> str:
 
 def _classify_candidates(rows, classify, source, ae, x, needed, known, report, zip_code):
     """Run lookups over `rows` until both buckets are satisfied; append (row, geo, cls, source) to ae / x."""
-    for row in rows[:MAX_LOOKUPS_PER_ZIP]:
+    fresh = [r for r in rows if address_key(r.address, r.city, r.state, r.zip) not in known]
+    for row in fresh[:MAX_LOOKUPS_PER_ZIP]:  # known addresses never use up the budget
         if _enough(ae, x, needed):
             break
-        if address_key(row.address, row.city, row.state, row.zip) in known:
-            continue
         report.lookups += 1
         try:
             geo, cls = classify(row)
@@ -103,13 +102,17 @@ def build_queue(
     known = store.existing_private_addresses()
     priorities = list(range(1, backups + 2))
 
-    for zip_code in zips:
+    # Least recently tried first (never tried keeps the list order), so a ZIP that can never fill all its
+    # slots does not pin a `--limit` chunk or the nightly run to the same ZIPs forever.
+    ordered = sorted(zips, key=lambda z: lookup.last_tried(z) or "")
+    for zip_code in ordered:
         if limit_zips is not None and len(report.zips_processed) >= limit_zips:
             break
         needed = {b: [p for p in priorities if (zip_code, b, p) not in have] for b in BUCKETS}
         if not any(needed.values()):
             continue
         report.zips_processed.append(zip_code)
+        lookup.mark_tried(zip_code, today)
 
         ae: list[tuple] = []
         x: list[tuple] = []

@@ -38,9 +38,9 @@ def neptune_page(*, body=PRICE_BODY, sqft="1,048", bind=True, flaky_masonry=Fals
     return page
 
 
-def run(page, construction="Masonry"):
+def run(page, construction="Masonry", **kw):
     return quote_neptune(page, JOB, SampleRules(), construction=construction, logs_dir=Path("/tmp/qb-test-logs"),
-                         sleep=lambda s: page.events.append(("sleep", s)))
+                         sleep=lambda s: page.events.append(("sleep", s)), **kw)
 
 
 def test_vacant_lot_is_an_address_rejection_before_any_quote_is_created():
@@ -51,7 +51,8 @@ def test_vacant_lot_is_an_address_rejection_before_any_quote_is_created():
 
 
 def test_a_decline_is_recorded_as_status_declined_not_an_error():
-    assert "elevation certificate" in NEPTUNE_DECLINE_MARKERS
+    assert "elevation certificate is required" in NEPTUNE_DECLINE_MARKERS
+    assert "elevation certificate" not in NEPTUNE_DECLINE_MARKERS and "declined" not in NEPTUNE_DECLINE_MARKERS
     page = neptune_page(body=DECLINE_BODY, bind=False)
     result = run(page)
     assert result.status == "declined" and result.premium is None
@@ -82,3 +83,40 @@ def test_price_is_read_once_the_bind_button_shows_and_bind_is_never_clicked():
     result = run(page)
     assert result.premium == 514.36 and result.status == "ok" and result.zone == "AE"
     assert ("click", "Bind") not in page.events and ("click", "OK") in page.events and ("click", "One Home") in page.events
+
+
+def test_optional_elevation_certificate_text_while_the_price_loads_is_not_a_decline():
+    """An AE quote page can carry 'Elevation Certificate (optional)' help text before the price settles."""
+    polls = {"n": 0}
+
+    def bind_present():
+        polls["n"] += 1
+        return polls["n"] > 3
+
+    body = ("Quote FL6349000777\nOne Home\nNo\nElevation Certificate (optional)\n"
+            "Upload an elevation certificate if you have one. Quotes declined by underwriting show here.\n"
+            "$514.36 Policy Cost\nBind")
+    page = neptune_page(body=body)
+    page.fields["Bind"]["present"] = bind_present
+    result = run(page)
+    assert result.status == "ok" and result.premium == 514.36
+
+
+def test_a_real_decline_only_counts_once_the_page_has_had_time_to_price():
+    from quote_bot.portals.neptune import DECLINE_GRACE_S, PRICE_POLL_S
+    page = neptune_page(body=DECLINE_BODY, bind=False)
+    result = run(page)
+    assert result.status == "declined"
+    polls = [e for e in page.events if e == ("sleep", PRICE_POLL_S)]
+    assert len(polls) >= DECLINE_GRACE_S / PRICE_POLL_S
+
+
+def test_neptune_matches_rockets_square_footage_when_its_own_prefill_is_off_the_band():
+    page = neptune_page(sqft="1,048")
+    result = run(page, sqft_target=1450)
+    assert ("fill", "Square Feet", "1450") in page.events and result.sqft == "1450"
+    assert any("1450" in n and "Rocket" in n for n in result.notes)
+    # in band: Neptune keeps its own pre-fill even if Rocket's differs
+    page = neptune_page(sqft="1,381")
+    result = run(page, sqft_target=1450)
+    assert not [e for e in page.events if e[0] == "fill" and e[1] == "Square Feet"] and result.sqft == "1381"

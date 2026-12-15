@@ -80,7 +80,12 @@ access, so:
 7. Build the full queue: `.venv/bin/python -m quote_bot build-queue` (all 825 ZIPs in
    `data/florida-zips.csv`; thousands of free ArcGIS, FEMA and parcel calls, so run it in chunks with
    `--limit 40`; it is resumable and cached in `cache/`). The nightly launchd job does the same at 2:15am.
-8. Turn on the hourly job (7am to 9pm, random 0 to 10 minute delay inside each run) and the nightly
+8. Load the hand-pilot rows once: `.venv/bin/python -m quote_bot import-pilot --csv ~/Downloads/quotes.csv`.
+   It replaces the seed rows in `results` (and their addresses in `private`) with every row of the CSV,
+   skipping zone types marked `X?` or `AE*`. Running it again replaces the pilot rows, not the bot's own.
+   Do this before the hourly job is on: it rewrites the `results` tab, and a bot row appended during the
+   rewrite would be lost.
+9. Turn on the hourly job (7am to 9pm, random 0 to 10 minute delay inside each run) and the nightly
    queue builder:
    ```bash
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.shoutflood.quotebot.plist
@@ -88,9 +93,6 @@ access, so:
    ```
    Stop them with `launchctl bootout gui/$(id -u)/com.shoutflood.quotebot` and
    `launchctl bootout gui/$(id -u)/com.shoutflood.quotebot.queue`.
-9. Load the hand-pilot rows once: `.venv/bin/python -m quote_bot import-pilot --csv ~/Downloads/quotes.csv`.
-   It replaces the seed rows in `results` (and their addresses in `private`) with every row of the CSV,
-   skipping zone types marked `X?` or `AE*`. Running it again replaces the pilot rows, not the bot's own.
 
 Optional Telegram notifications: create a bot with @BotFather, get your chat ID, and set
 `QB_TELEGRAM_BOT_TOKEN` and `QB_TELEGRAM_CHAT_ID` in `.env`. Without them the bot posts a macOS

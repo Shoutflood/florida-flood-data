@@ -1,7 +1,6 @@
 """One run: first pending queue row -> Rocket -> Neptune -> one `results` row. Brief sections 1, 2 and 8."""
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 
 from quote_bot.config import SampleRules
@@ -11,12 +10,12 @@ from quote_bot.portals.browser import open_browser
 from quote_bot.portals.common import AddressRejected, NeedsLogin, PortalError, RunTimeout, safe_error_text
 from quote_bot.portals.neptune import quote_neptune
 from quote_bot.portals.rocket import quote_rocket
+from quote_bot.privacy import scrub_text
 from quote_bot.results import derive
 from quote_bot.rules import effective_construction, parse_sqft
 from quote_bot.sheets import RESULTS_COLUMNS
 
 STREAK_LIMIT = 3
-_URL_RE = re.compile(r"https?://\S+")
 
 
 @dataclass
@@ -28,11 +27,7 @@ class RunOutcome:
 
 def scrub_note(text: str, job: QuoteJob) -> str:
     """Notes go to the results tab: strip URLs and anything that spells the address or its city."""
-    text = _URL_RE.sub("<url>", text or "")
-    for secret in (job.address, job.city):
-        if secret and len(secret.strip()) >= 3:
-            text = re.sub(re.escape(secret.strip()), "<addr>", text, flags=re.IGNORECASE)
-    return text
+    return scrub_text(text, (job.address, job.city))
 
 
 def build_result_row(item: dict, rocket: RocketResult | None, neptune: NeptuneResult | None, status: str,
@@ -72,10 +67,15 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
 
     queue = store.list_queue()
     if row_id:
-        chosen = [q for q in queue if q["row_id"] == row_id and q["status"] in ("pending", "backup")]
+        chosen = [q for q in queue if q["row_id"] == row_id]
         if not chosen:
-            return RunOutcome("row_not_found", row_id, f"queue row {row_id} is not pending or backup")
+            return RunOutcome("row_not_found", row_id, f"queue row {row_id} not found")
         item = chosen[0]
+        if item["status"] != "pending":  # a backup run beside its pending primary would quote the bucket twice
+            sibling = next((q["row_id"] for q in queue if str(q["zip"]) == str(item["zip"])
+                            and q["bucket"] == item["bucket"] and q["status"] == "pending"), None)
+            hint = f"; the pending row for {item['zip']} {item['bucket']} is {sibling}" if sibling else ""
+            return RunOutcome("row_not_pending", row_id, f"queue row {row_id} is {item['status']}, not pending{hint}")
     else:
         pending = [q for q in queue if q["status"] == "pending"]
         if not pending:
@@ -113,7 +113,8 @@ def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, ne
             if rocket_result is None:
                 notes.append(f"construction assumed {construction} (Rocket gave none)")
             try:
-                neptune_result = neptune(page, job, rules, construction=construction, logs_dir=cfg.logs_dir)
+                neptune_result = neptune(page, job, rules, construction=construction, logs_dir=cfg.logs_dir,
+                                         sqft_target=parse_sqft(rocket_result.sqft) if rocket_result else None)
                 notes.extend(f"neptune: {n}" for n in neptune_result.notes)
             except AddressRejected as exc:
                 if rocket_result is None:

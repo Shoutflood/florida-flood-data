@@ -56,8 +56,10 @@ refuses those buttons by design.
    If a step fails, Terminal prints `PORTAL PROBLEM: ...` naming the step, and Chrome stays open on the
    failing page so you can see what the portal shows. Press Enter to let the run finish. A screenshot is
    in `logs/screens/` and a page dump in `logs/pages/`. Most first-run problems are a label that differs
-   from the brief; the fix is one string in `quote_bot/portals/selectors.py`. Then run step 5 again. The
-   queue row stays `pending` so the same address is reused.
+   from the brief; the fix is one string in `quote_bot/portals/selectors.py`. Then run step 5 again. After
+   a portal error the queue row stays `pending`, so the same address is reused. If a portal rejected the
+   address itself, the row becomes `rejected` and its backup is promoted: run that one instead
+   (`--row-id 33584-X-2`). `--row-id` only runs `pending` rows; if it refuses, Terminal names the row to use.
 
 6. **Check the row.** In the `results` tab the new row should have:
    - `status` = `ok`
@@ -86,14 +88,23 @@ refuses those buttons by design.
    It should say `paused: none` and a failure streak of 0. If a failed attempt left a pause, run
    `.venv/bin/python -m quote_bot resume`.
 
+9. **Load the pilot rows.** Put the hand-pilot log at `~/Downloads/quotes.csv` and run:
+   ```bash
+   .venv/bin/python -m quote_bot import-pilot --csv ~/Downloads/quotes.csv
+   ```
+   It replaces the four seed rows in `results` with every CSV row except the `X?` and `AE*` ones, puts the
+   addresses in the hidden `private` tab, and prints how many rows it read, skipped and imported. If it
+   says a required column is missing, tell me the header names and I will map them. Do this before the
+   schedule is on.
+
 ## Turning the schedule on (only after both rows look right)
 
-9. Build the real queue. All 825 ZIPs take a while (the parcel layer is slow), so start with a chunk:
+10. Build the real queue. All 825 ZIPs take a while (the parcel layer is slow), so start with a chunk:
    ```bash
    .venv/bin/python -m quote_bot build-queue --limit 40
    ```
    The nightly job (2:15am) keeps topping it up from here on.
-10. Start the two launchd jobs:
+11. Start the two launchd jobs:
     ```bash
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.shoutflood.quotebot.plist
     ```

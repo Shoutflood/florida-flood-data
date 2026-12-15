@@ -94,6 +94,8 @@ def quote_rocket(page, job: QuoteJob, rules: SampleRules, *, logs_dir: Path, sle
         result.year_built = read_value(page, R["year_built"])
         prefill = read_value(page, R["square_footage"])
         result.sqft_prefill = prefill
+        if prefill is None:
+            result.notes.append("square footage field not found on this form; left as the portal has it")
         override = sqft_override(prefill, job.county_sqft)
         if override is not None:
             _fill_required(page, R["square_footage"], str(override), "property_info", sleep)

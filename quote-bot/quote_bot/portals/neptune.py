@@ -18,10 +18,14 @@ from quote_bot.rules import parse_sqft, sqft_override
 N = S.NEPTUNE
 QUOTE_URL = re.compile(r"#/quote/\w+")  # FL6348..., FL6349...: do not hardcode the prefix
 # Page text that means Neptune will not quote this home (pilot: an AE home needing an elevation certificate).
-NEPTUNE_DECLINE_MARKERS = ("unable to offer", "elevation certificate", "declined", "not eligible", "ineligible",
-                           "cannot offer", "unable to quote", "does not qualify")
+# Whole phrases only: an AE quote page can carry optional "Elevation Certificate" help text, and a status
+# label can say "Declined" about something else, so single words are not enough.
+NEPTUNE_DECLINE_MARKERS = ("unable to offer", "cannot offer", "unable to quote", "unable to provide", "we are unable",
+                           "not eligible", "ineligible", "does not qualify", "elevation certificate is required",
+                           "requires an elevation certificate", "has been declined", "quote declined")
 PRICE_POLL_S = 2.0
 PRICE_TIMEOUT_S = 60.0
+DECLINE_GRACE_S = 6.0  # give the price this long to appear before any text can count as a decline
 _COST = re.compile(r"\$\s*[\d,]+(?:\.\d{1,2})?\s*Policy Cost|Policy Cost\s*\$\s*[\d,]+(?:\.\d{1,2})?", re.IGNORECASE)
 
 
@@ -44,8 +48,15 @@ def _body(page) -> str:
         return ""
 
 
+def _priced(body: str) -> bool:
+    m = _COST.search(body or "")
+    return bool(m and parse_money(m.group(0)))
+
+
 def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str | None, logs_dir: Path,
-                  sleep=time.sleep) -> NeptuneResult:
+                  sleep=time.sleep, sqft_target: int | None = None) -> NeptuneResult:
+    """sqft_target: the square footage Rocket rated (its pre-fill or the county figure), so that when Neptune's
+    own pre-fill is outside 1,200-1,700 both portals end up rating the same building."""
     result = NeptuneResult()
 
     def open_map():
@@ -82,12 +93,15 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
         result.year_built = read_value(page, N["year_built"])
         prefill = read_value(page, N["square_feet"])
         result.sqft_prefill = prefill
-        override = sqft_override(prefill, job.county_sqft)
+        if prefill is None:
+            result.notes.append("square feet field not found on this form; left as the portal has it")
+        override = sqft_override(prefill, sqft_target or job.county_sqft)
         if override is not None:
             if not fill_and_verify(page, N["square_feet"], str(override), sleep=sleep):
-                raise PortalError("read_prefill", f"Square Feet did not keep the county figure {override}")
+                raise PortalError("read_prefill", f"Square Feet did not keep the figure {override}")
             result.sqft = str(override)
-            result.notes.append(f"sqft pre-fill {prefill or 'blank'} outside 1200-1700; entered county figure {override}")
+            why = "to match Rocket" if sqft_target else "county figure"
+            result.notes.append(f"sqft pre-fill {prefill or 'blank'} outside 1200-1700; entered {override} ({why})")
         else:
             shown = parse_sqft(prefill)
             result.sqft = str(shown) if shown else (prefill or None)
@@ -124,18 +138,21 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
 
     def read_price():
         # The Bind button is only a readiness signal and is never clicked. A decline shows instead of a price.
+        elapsed = 0.0
         for _ in range(int(PRICE_TIMEOUT_S / PRICE_POLL_S)):
             bind = locate(page, N["bind_button"]).first
             if bind.count() and bind.is_visible():
                 break
-            lowered = _body(page).lower()
-            hit = next((m for m in NEPTUNE_DECLINE_MARKERS if m in lowered), None)
-            if hit:
-                result.status = "declined"
-                result.notes.append(f"Neptune declined this home ({hit})")
-                dump_text(page, logs_dir, "neptune-declined")
-                return
+            if elapsed >= DECLINE_GRACE_S:
+                body = _body(page)
+                hit = next((m for m in NEPTUNE_DECLINE_MARKERS if m in body.lower()), None)
+                if hit and not _priced(body):
+                    result.status = "declined"
+                    result.notes.append(f"Neptune declined this home ({hit})")
+                    dump_text(page, logs_dir, "neptune-declined")
+                    return
             sleep(PRICE_POLL_S)
+            elapsed += PRICE_POLL_S
         else:
             dump_text(page, logs_dir, "neptune-no-price")
             raise PortalError("read_price", f"neither a price nor a decline appeared within {PRICE_TIMEOUT_S:.0f} s")
