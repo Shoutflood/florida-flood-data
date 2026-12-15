@@ -10,8 +10,9 @@ from typing import Callable
 import requests
 
 from quote_bot.models import Classification, GeoPoint, MlsRow
-from quote_bot.picker.fema import BUFFER_METERS, MINIMAL_SUBTYPE, classify, query_zones
+from quote_bot.picker.fema import BUFFER_METERS, MINIMAL_SUBTYPE, classify, query_zones, query_zones_envelope
 from quote_bot.picker.geocode import geocode
+from quote_bot.picker.parcels import ParcelRow
 from quote_bot.sheets import address_key
 
 
@@ -22,6 +23,7 @@ class LookupService:
         *,
         geocode_fn: Callable = geocode,
         zones_fn: Callable = query_zones,
+        envelope_fn: Callable = query_zones_envelope,
         pause_s: float = 0.4,
         sleep: Callable[[float], None] = time.sleep,
         session: requests.Session | None = None,
@@ -31,6 +33,7 @@ class LookupService:
         self.cache_path = Path(cache_path)
         self.geocode_fn = geocode_fn
         self.zones_fn = zones_fn
+        self.envelope_fn = envelope_fn
         self.pause_s = pause_s
         self.sleep = sleep
         self.session = session
@@ -64,13 +67,33 @@ class LookupService:
                     raise
                 self.sleep(self.retry_backoff_s * (2 ** (attempt - 1)))
 
+    def _cached(self, key: str):
+        entry = self.cache[key]
+        geo = GeoPoint(**entry["point"]) if entry.get("point") else None
+        cls = Classification(**entry["classification"]) if entry.get("classification") else None
+        return geo, cls
+
+    def _is_minimal_x(self, zones) -> bool:
+        return len(zones) == 1 and zones[0].fld_zone == "X" and zones[0].subtype.upper() == MINIMAL_SUBTYPE
+
+    def classify_parcel(self, row: ParcelRow) -> tuple[GeoPoint, Classification]:
+        """Parcel source: zone at the centroid, then every zone in the parcel's bounding box (X must be all X)."""
+        key = address_key(row.address, row.city, row.state, row.zip)
+        if key in self.cache:
+            return self._cached(key)
+        geo = GeoPoint(x=row.x, y=row.y, county=None, score=100.0, addr_type="Parcel")
+        point_zones = self._call(self.zones_fn, row.x, row.y, session=self.session)
+        self.sleep(self.pause_s)
+        box_zones = []
+        if self._is_minimal_x(point_zones):
+            box_zones = self._call(self.envelope_fn, tuple(row.bbox), session=self.session)
+            self.sleep(self.pause_s)
+        return self._remember(key, geo, classify(point_zones, box_zones, strict_x=True))
+
     def classify_address(self, row: MlsRow) -> tuple[GeoPoint | None, Classification | None]:
         key = address_key(row.address, row.city, row.state, row.zip)
         if key in self.cache:
-            entry = self.cache[key]
-            geo = GeoPoint(**entry["point"]) if entry.get("point") else None
-            cls = Classification(**entry["classification"]) if entry.get("classification") else None
-            return geo, cls
+            return self._cached(key)
 
         geo = self._call(self.geocode_fn, row.address, row.city, row.zip, session=self.session)
         self.sleep(self.pause_s)
@@ -80,8 +103,7 @@ class LookupService:
         point_zones = self._call(self.zones_fn, geo.x, geo.y, session=self.session)
         self.sleep(self.pause_s)
         buffer_zones = []
-        only = point_zones[0] if len(point_zones) == 1 else None
-        if only is not None and only.fld_zone == "X" and only.subtype.upper() == MINIMAL_SUBTYPE:
+        if self._is_minimal_x(point_zones):
             buffer_zones = self._call(self.zones_fn, geo.x, geo.y, distance_m=BUFFER_METERS, session=self.session)
             self.sleep(self.pause_s)
         return self._remember(key, geo, classify(point_zones, buffer_zones))

@@ -237,3 +237,32 @@ def test_build_queue_keeps_going_when_one_lookup_fails():
     assert report.lookup_errors == 1
     assert {q["row_id"] for q in store.list_queue()} == {"33584-AE-1", "33584-X-1"}
     assert store.get_private("33584-AE-1")["address"] == "20 River Rd"
+
+
+def test_lookup_service_classifies_a_parcel_from_its_centroid_and_bounding_box(tmp_path):
+    from quote_bot.models import Zone
+    from quote_bot.picker.lookup import LookupService
+    from quote_bot.picker.parcels import ParcelRow
+
+    calls = []
+
+    def zones_fn(x, y, *, distance_m=None, session=None):
+        calls.append(("point", round(x, 4), round(y, 4), distance_m))
+        return [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None)]
+
+    def envelope_fn(box, *, session=None):
+        calls.append(("box", box))
+        return [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None), Zone("AE", "", 9.0)]
+
+    svc = LookupService(tmp_path / "cache.json", geocode_fn=lambda *a, **k: None, zones_fn=zones_fn,
+                        envelope_fn=envelope_fn, sleep=lambda s: None)
+    row = ParcelRow(address="100 MAIN ST", city="CLEARWATER", state="FL", zip="33756", year_built=1992, sqft=1314,
+                    lot_sqft=7000, rings=[[[-82.8, 27.96], [-82.799, 27.96], [-82.799, 27.961], [-82.8, 27.961], [-82.8, 27.96]]],
+                    x=-82.7995, y=27.9605, bbox=(-82.8, 27.96, -82.799, 27.961))
+    geo, cls = svc.classify_parcel(row)
+    assert geo.x == -82.7995 and geo.y == 27.9605 and geo.county is None
+    assert cls.bucket is None and "AE" in cls.reason  # an AE zone touches the parcel box: not an X example
+    assert calls == [("point", -82.7995, 27.9605, None), ("box", (-82.8, 27.96, -82.799, 27.961))]
+    # cached: a second call makes no requests
+    svc.classify_parcel(row)
+    assert len(calls) == 2

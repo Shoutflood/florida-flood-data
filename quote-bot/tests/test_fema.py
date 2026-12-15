@@ -99,3 +99,38 @@ def test_query_zones_sends_point_and_optional_buffer():
     query_zones(-82.8, 27.96, distance_m=BUFFER_METERS, session=session)
     params = session.calls[1][1]
     assert params["distance"] == 30 and params["units"] == "esriSRUnit_Meter"
+
+
+def test_query_zones_envelope_sends_a_bounding_box():
+    from quote_bot.picker.fema import query_zones_envelope
+
+    class Session:
+        def __init__(self):
+            self.params = None
+
+        def get(self, url, params=None, timeout=None):
+            self.params = params
+
+            class R:
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"features": [{"attributes": {"FLD_ZONE": "X", "ZONE_SUBTY": "AREA OF MINIMAL FLOOD HAZARD", "STATIC_BFE": -9999}}]}
+            return R()
+
+    s = Session()
+    zones = query_zones_envelope((-82.8, 27.96, -82.79, 27.97), session=s)
+    assert s.params["geometryType"] == "esriGeometryEnvelope" and s.params["geometry"] == "-82.8,27.96,-82.79,27.97"
+    assert s.params["inSR"] == 4326 and s.params["returnGeometry"] == "false"
+    assert [z.fld_zone for z in zones] == ["X"]
+
+
+def test_strict_x_rejects_any_non_x_zone_in_the_parcel_box():
+    point = [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None)]
+    assert classify(point, [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None), Zone("X", "0.2 PCT ANNUAL CHANCE FLOOD HAZARD", None)],
+                    strict_x=True).bucket == "X"
+    rejected = classify(point, [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None), Zone("D", "", None)], strict_x=True)
+    assert rejected.bucket is None and "D" in rejected.reason
+    # the point rule is unchanged: only A/V in the 30 m buffer reject
+    assert classify(point, [Zone("X", "AREA OF MINIMAL FLOOD HAZARD", None), Zone("D", "", None)]).bucket == "X"

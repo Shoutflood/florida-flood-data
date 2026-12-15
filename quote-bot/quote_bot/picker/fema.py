@@ -60,12 +60,42 @@ def query_zones(
     return parse_zones(data)
 
 
+def query_zones_envelope(
+    box: tuple[float, float, float, float],
+    *,
+    session: requests.Session | None = None,
+    timeout: float = 30,
+) -> list[Zone]:
+    """Every zone touching a bounding box (a whole parcel). Pilot update item 2: X only if all of them are X."""
+    session = session or requests.Session()
+    xmin, ymin, xmax, ymax = box
+    params: dict = {
+        "geometry": f"{xmin:g},{ymin:g},{xmax:g},{ymax:g}",
+        "geometryType": "esriGeometryEnvelope",
+        "inSR": 4326,
+        "spatialRel": "esriSpatialRelIntersects",
+        "outFields": "FLD_ZONE,ZONE_SUBTY,STATIC_BFE",
+        "returnGeometry": "false",
+        "f": "json",
+    }
+    resp = session.get(NFHL_URL, params=params, timeout=timeout)
+    resp.raise_for_status()
+    data = resp.json()
+    if "error" in data:
+        raise RuntimeError(f"NFHL error: {data['error']}")
+    return parse_zones(data)
+
+
 def _is_hazard(zone: Zone) -> bool:
     return zone.fld_zone[:1] in {"A", "V"}
 
 
-def classify(point_zones: list[Zone], buffer_zones: list[Zone]) -> Classification:
-    """Decide the bucket for one point. `buffer_zones` is the ~30 m query (only used for X)."""
+def classify(point_zones: list[Zone], buffer_zones: list[Zone], *, strict_x: bool = False) -> Classification:
+    """Decide the bucket for one point. `buffer_zones` is the ~30 m query (MLS points) or the parcel box.
+
+    strict_x=False: an X point is rejected only if an A or V zone is in the buffer (brief section 4).
+    strict_x=True: an X parcel is accepted only if every zone in its box is X (pilot update item 2).
+    """
     if not point_zones:
         return Classification(None, None, None, None, "no FEMA zone at point")
     if len(point_zones) > 1:
@@ -79,6 +109,12 @@ def classify(point_zones: list[Zone], buffer_zones: list[Zone]) -> Classificatio
     if zone.fld_zone == "X":
         if zone.subtype.upper() != MINIMAL_SUBTYPE:
             return Classification(None, "X", zone.subtype, zone.bfe, f"X but not minimal hazard: {zone.subtype}")
+        if strict_x:
+            others = sorted({z.fld_zone for z in buffer_zones if z.fld_zone != "X"})
+            if others:
+                return Classification(None, "X", zone.subtype, zone.bfe,
+                                      f"X at centroid but {', '.join(others)} inside the parcel box")
+            return Classification("X", "X", zone.subtype, zone.bfe, "ok")
         nearby = sorted({z.fld_zone for z in buffer_zones if _is_hazard(z)})
         if nearby:
             return Classification(
