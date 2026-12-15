@@ -63,14 +63,24 @@ def promote_backup(store, zip_code: str, bucket: str, today: str) -> str | None:
 
 
 def run_once(store, state, cfg, *, browser=open_browser, rocket=quote_rocket, neptune=quote_neptune,
-             notifier=notify, today: str, now: str, rules: SampleRules = SampleRules(), log=print) -> RunOutcome:
+             notifier=notify, today: str, now: str, rules: SampleRules = SampleRules(), log=print,
+             row_id: str | None = None) -> RunOutcome:
+    """One property, both portals, one results row. With row_id, that queue row (pending or backup) is
+    quoted instead of the first pending one; used for the watched first run on the Mac."""
     if state.paused:
         return RunOutcome("paused", None, f"paused: {state.paused}; run `quote-bot resume` after fixing")
 
-    pending = [q for q in store.list_queue() if q["status"] == "pending"]
-    if not pending:
-        return RunOutcome("queue_empty", None, "no pending queue rows; run build-queue")
-    item = pending[0]
+    queue = store.list_queue()
+    if row_id:
+        chosen = [q for q in queue if q["row_id"] == row_id and q["status"] in ("pending", "backup")]
+        if not chosen:
+            return RunOutcome("row_not_found", row_id, f"queue row {row_id} is not pending or backup")
+        item = chosen[0]
+    else:
+        pending = [q for q in queue if q["status"] == "pending"]
+        if not pending:
+            return RunOutcome("queue_empty", None, "no pending queue rows; run build-queue")
+        item = pending[0]
     row_id = item["row_id"]
     private = store.get_private(row_id)
     if private is None:

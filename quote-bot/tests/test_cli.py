@@ -21,6 +21,7 @@ def test_run_once_options():
     proc = cli("run-once", "--help")
     assert proc.returncode == 0
     assert "--jitter-minutes" in proc.stdout and "--pause-on-error" in proc.stdout
+    assert "--row-id" in proc.stdout
 
 
 def test_build_queue_options():

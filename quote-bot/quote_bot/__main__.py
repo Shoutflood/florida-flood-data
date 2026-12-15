@@ -34,6 +34,8 @@ def build_parser() -> argparse.ArgumentParser:
     ro.add_argument("--jitter-minutes", type=float, default=0.0, help="sleep a random 0..N minutes first")
     ro.add_argument("--pause-on-error", action="store_true",
                     help="on a portal problem, leave the browser open and wait for Enter (use for the first Mac runs)")
+    ro.add_argument("--row-id", default=None,
+                    help="quote this queue row (e.g. 33584-X-1) instead of the first pending one; for the watched first run")
     sub.add_parser("summarize", help="rebuild the summary tab and print outlier flags")
     ip = sub.add_parser("import-pilot", help="load the hand-pilot quotes.csv into results (and addresses into private)")
     ip.add_argument("--csv", type=Path, required=True, help="path to quotes.csv")
@@ -178,7 +180,8 @@ def cmd_run_once(cfg, args) -> int:
         store = SheetStore.from_config(cfg)
         now = datetime.now()
         outcome = run_once(store, state, cfg, rocket=rocket, neptune=neptune,
-                           today=now.strftime("%Y-%m-%d"), now=now.strftime("%Y-%m-%dT%H:%M:%S"), log=log.info)
+                           today=now.strftime("%Y-%m-%d"), now=now.strftime("%Y-%m-%dT%H:%M:%S"), log=log.info,
+                           row_id=args.row_id)
         log.info("run-once: %s %s %s", outcome.status, outcome.row_id or "-", outcome.notes)
         return 0
     except RunTimeout as exc:  # the alarm fired outside the portal section

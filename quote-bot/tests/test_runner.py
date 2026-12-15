@@ -177,6 +177,27 @@ def test_browser_failure_is_a_portal_error_on_the_browser_step(tmp_path):
     assert "Chrome" in store.list_results()[0]["notes"]
 
 
+def test_row_id_runs_that_queue_row_instead_of_the_first_pending_one(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    outcome = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
+                       notifier=notifier, today="2026-12-15", now="2026-12-15T08:03:00", row_id="33584-X-1")
+    assert outcome.status == "ok" and outcome.row_id == "33584-X-1"
+    assert [r["row_id"] for r in store.list_results()] == ["33584-X-1"]
+    statuses = {q["row_id"]: q["status"] for q in store.list_queue()}
+    assert statuses["33584-X-1"] == "used" and statuses["33584-AE-1"] == "pending"
+
+
+def test_row_id_can_pick_a_backup_row_and_reports_an_unknown_one(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    outcome = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
+                       notifier=notifier, today="2026-12-15", now="x", row_id="33584-AE-2")
+    assert outcome.status == "ok" and outcome.row_id == "33584-AE-2"
+    missing = run_once(store, state, cfg, browser=fake_browser, rocket=rocket_ok, neptune=neptune_ok,
+                       notifier=notifier, today="2026-12-15", now="x", row_id="99999-X-1")
+    assert missing.status == "row_not_found" and missing.row_id == "99999-X-1"
+    assert len(store.list_results()) == 1
+
+
 def test_empty_queue(tmp_path):
     store, _ = fake_store()
     cfg = load({}, base_dir=tmp_path)
