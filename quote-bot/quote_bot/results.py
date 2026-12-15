@@ -7,9 +7,10 @@ NFIP_CARRIERS = {"Wright NFIP": "wright_nfip", "Bankers NFIP": "bankers_nfip", "
 NEPTUNE = "Neptune"
 
 DERIVED_COLUMNS = [
-    "neptune_zone", "zone_mismatch", "year_built", "sqft", "stories", "construction", "foundation",
-    "rocket_app_id", "wright_nfip", "bankers_nfip", "natgen_nfip", "cheapest_private_carrier",
-    "cheapest_private_premium", "all_private", "declined_carriers", "neptune_quote_no", "neptune_premium",
+    "neptune_zone", "zone_mismatch", "year_built", "sqft", "rocket_sqft_prefill", "neptune_sqft_prefill",
+    "sqft_source", "stories", "construction", "construction_source", "foundation", "rocket_app_id",
+    "wright_nfip", "bankers_nfip", "natgen_nfip", "cheapest_private_carrier", "cheapest_private_premium",
+    "all_private", "declined_carriers", "neptune_quote_no", "neptune_premium", "neptune_status",
     "cheapest_overall_carrier", "cheapest_overall_premium", "private_beats_nfip",
 ]
 
@@ -49,6 +50,9 @@ def derive(rocket: RocketResult | None, neptune: NeptuneResult | None, fema_zone
             construction=rocket.construction or "",
             stories=rocket.stories or "",
             foundation=rocket.foundation or "",
+            rocket_sqft_prefill=rocket.sqft_prefill or "",
+            sqft_source=rocket.sqft_source or "portal",
+            construction_source=rocket.construction_source or "portal",
         )
         quoted = _quoted(rocket.quotes)
         out["declined_carriers"] = ";".join(q.carrier for q in rocket.quotes if q not in quoted)
@@ -68,6 +72,8 @@ def derive(rocket: RocketResult | None, neptune: NeptuneResult | None, fema_zone
     if neptune is not None:
         out["neptune_quote_no"] = neptune.quote_no or ""
         out["neptune_zone"] = neptune.zone or ""
+        out["neptune_sqft_prefill"] = neptune.sqft_prefill or ""
+        out["neptune_status"] = neptune.status or "ok"
         if neptune.premium is not None and neptune.premium > 0:
             out["neptune_premium"] = neptune.premium
             overall.append((NEPTUNE, neptune.premium))

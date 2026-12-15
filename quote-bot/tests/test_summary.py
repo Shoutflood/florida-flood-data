@@ -61,3 +61,11 @@ def test_flag_outliers_covers_the_weekly_qa_rules():
     assert any(f.startswith("33602-AE-1:") and "300" in f for f in flags)
     assert not any(f.startswith("33756-X-2:") for f in flags)
     assert not any(f.startswith("seed-2:") or f.startswith("seed-3:") for f in flags)
+
+
+def test_flag_outliers_does_not_call_a_neptune_decline_a_missing_premium():
+    declined = dict(row("33565-AE-2", "Hillsborough", "33565", "AE", wright=900, neptune="", private=950,
+                        overall_carrier="Wright NFIP", overall=900, beats="n"), neptune_status="declined")
+    flags = flag_outliers([declined])
+    assert not any("missing neptune_premium" in f for f in flags)
+    assert any("neptune declined" in f for f in flags)

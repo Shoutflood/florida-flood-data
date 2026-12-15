@@ -81,6 +81,8 @@ def flag_outliers(results: list[dict]) -> list[str]:
             flags.append(f"{rid}: AE premium under ${AE_LOW} (min {min(premiums):g})")
         if _num(r.get("wright_nfip")) is None:
             flags.append(f"{rid}: missing wright_nfip")
-        if _num(r.get("neptune_premium")) is None:
+        if r.get("neptune_status") == "declined":
+            flags.append(f"{rid}: neptune declined")
+        elif _num(r.get("neptune_premium")) is None:
             flags.append(f"{rid}: missing neptune_premium")
     return flags

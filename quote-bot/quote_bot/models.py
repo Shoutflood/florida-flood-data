@@ -107,6 +107,9 @@ class RocketResult:
     foundation: str | None = None
     quotes: list[CarrierQuote] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    sqft_prefill: str | None = None       # what the portal showed before any override
+    sqft_source: str = "portal"           # portal | county
+    construction_source: str = "portal"   # portal | assumed
 
 
 @dataclass
@@ -118,6 +121,8 @@ class NeptuneResult:
     sqft: str | None = None
     stories: str | None = None
     notes: list[str] = field(default_factory=list)
+    sqft_prefill: str | None = None
+    status: str = "ok"                    # ok | declined
 
 
 ResultRow = dict

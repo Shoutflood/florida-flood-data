@@ -40,7 +40,8 @@ def build_result_row(item: dict, rocket: RocketResult | None, neptune: NeptuneRe
     row.update(
         row_id=item["row_id"], run_date=today, county=item.get("county", ""), city=item.get("city", ""),
         zip=item.get("zip", ""), fema_zone=item.get("fema_zone", ""), zone_subtype=item.get("zone_subtype", ""),
-        bfe=item.get("bfe", ""), status=status, notes="; ".join(n for n in notes if n),
+        bfe=item.get("bfe", ""), county_sqft=item.get("sqft", ""), status=status,
+        notes="; ".join(n for n in notes if n),
     )
     row.update(derive(rocket, neptune, item.get("fema_zone", "")))
     if row["year_built"] in ("", None):

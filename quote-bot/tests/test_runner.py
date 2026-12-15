@@ -225,3 +225,11 @@ def test_three_address_rejections_in_a_row_pause_and_notify_once(tmp_path):
     assert state.paused == "streak:address_rejected" and len(sent) == 1
     assert "address" in sent[0].lower()
     assert run(store, cfg, state, notifier, rocket=rejecting).status == "paused"
+
+
+def test_result_row_carries_the_county_sqft_from_the_queue(tmp_path):
+    store, cfg, state, sent, notifier = setup(tmp_path)
+    run(store, cfg, state, notifier)
+    row = store.list_results()[0]
+    assert row["county_sqft"] == 1296 and row["sqft"] == "1296"
+    assert row["sqft_source"] == "portal" and row["construction_source"] == "portal" and row["neptune_status"] == "ok"

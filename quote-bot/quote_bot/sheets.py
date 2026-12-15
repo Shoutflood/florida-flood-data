@@ -6,10 +6,11 @@ from typing import Iterable, Mapping, Protocol
 
 RESULTS_COLUMNS = [
     "row_id", "run_date", "county", "city", "zip", "fema_zone", "zone_subtype", "bfe", "neptune_zone",
-    "zone_mismatch", "year_built", "sqft", "stories", "construction", "foundation", "rocket_app_id",
+    "zone_mismatch", "year_built", "sqft", "rocket_sqft_prefill", "neptune_sqft_prefill", "county_sqft",
+    "sqft_source", "stories", "construction", "construction_source", "foundation", "rocket_app_id",
     "wright_nfip", "bankers_nfip", "natgen_nfip", "cheapest_private_carrier", "cheapest_private_premium",
-    "all_private", "declined_carriers", "neptune_quote_no", "neptune_premium", "cheapest_overall_carrier",
-    "cheapest_overall_premium", "private_beats_nfip", "status", "notes",
+    "all_private", "declined_carriers", "neptune_quote_no", "neptune_premium", "neptune_status",
+    "cheapest_overall_carrier", "cheapest_overall_premium", "private_beats_nfip", "status", "notes",
 ]
 QUEUE_COLUMNS = [
     "row_id", "zip", "county", "city", "bucket", "fema_zone", "zone_subtype", "bfe", "year_built", "sqft",

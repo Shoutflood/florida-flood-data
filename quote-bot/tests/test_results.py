@@ -81,3 +81,20 @@ def test_all_three_nfip_carriers_and_private_list_sorted_by_premium():
     assert (out["wright_nfip"], out["bankers_nfip"], out["natgen_nfip"]) == (689.0, 700.0, 710.0)
     assert out["all_private"] == "Sterling:341;AON Edge:520.5"
     assert out["declined_carriers"] == "Wright FocusFlood"
+
+
+def test_derive_records_prefill_sqft_sources_and_neptune_status():
+    r = RocketResult(app_id="RMGA1", sqft="1381", sqft_prefill="1,048", sqft_source="county",
+                     construction="Masonry", construction_source="assumed",
+                     quotes=[CQ("Wright NFIP", 500.0, "W", False)])
+    n = NeptuneResult(quote_no="FL6349000002", premium=None, zone="AE", sqft="1381", sqft_prefill="1048", status="declined")
+    out = derive(r, n, fema_zone="AE")
+    assert out["sqft"] == "1381" and out["rocket_sqft_prefill"] == "1,048" and out["sqft_source"] == "county"
+    assert out["construction"] == "Masonry" and out["construction_source"] == "assumed"
+    assert out["neptune_sqft_prefill"] == "1048" and out["neptune_status"] == "declined"
+    assert out["neptune_premium"] == "" and out["neptune_quote_no"] == "FL6349000002"
+
+
+def test_derive_defaults_sources_to_portal_and_status_to_ok():
+    out = derive(rocket(CQ("Wright NFIP", 500.0, "W", False)), NeptuneResult(premium=400.0, zone="AE"), fema_zone="AE")
+    assert out["sqft_source"] == "portal" and out["construction_source"] == "portal" and out["neptune_status"] == "ok"

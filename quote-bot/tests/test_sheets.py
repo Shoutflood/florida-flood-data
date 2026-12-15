@@ -4,7 +4,7 @@ from tests.fakes import fake_store
 
 
 def test_column_lists_match_the_brief():
-    assert len(RESULTS_COLUMNS) == 30 and RESULTS_COLUMNS[0] == "row_id" and RESULTS_COLUMNS[1] == "run_date"
+    assert len(RESULTS_COLUMNS) == 36 and RESULTS_COLUMNS[0] == "row_id" and RESULTS_COLUMNS[1] == "run_date"
     assert RESULTS_COLUMNS[-2:] == ["status", "notes"]
     assert len(QUEUE_COLUMNS) == 16 and QUEUE_COLUMNS[-1] == "note"
     assert len(PRIVATE_COLUMNS) == 7 and "address" in PRIVATE_COLUMNS
@@ -69,3 +69,12 @@ def test_read_mls_values_uses_the_lead_tracker_tab():
     store, client = fake_store()
     client.tabs[("M", "📋 Lead Tracker")] = [["title"], ["#", "Contract Date"], ["1", "12/14/2026"]]
     assert store.read_mls_values()[2] == ["1", "12/14/2026"]
+
+
+def test_results_columns_include_the_pilot_lesson_fields_in_order():
+    cols = sheets.RESULTS_COLUMNS
+    i = cols.index
+    assert i("sqft") < i("rocket_sqft_prefill") < i("neptune_sqft_prefill") < i("county_sqft") < i("sqft_source") < i("stories")
+    assert i("construction") < i("construction_source") < i("foundation")
+    assert i("neptune_premium") < i("neptune_status") < i("cheapest_overall_carrier")
+    assert len(cols) == 36
