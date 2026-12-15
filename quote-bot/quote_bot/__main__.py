@@ -33,6 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     ro.add_argument("--pause-on-error", action="store_true",
                     help="on a portal problem, leave the browser open and wait for Enter (use for the first Mac runs)")
     sub.add_parser("summarize", help="rebuild the summary tab and print outlier flags")
+    ip = sub.add_parser("import-pilot", help="load the hand-pilot quotes.csv into results (and addresses into private)")
+    ip.add_argument("--csv", type=Path, required=True, help="path to quotes.csv")
+    ip.add_argument("--pilot-date", default="2026-12-14", help="run_date written on rows without one")
     sub.add_parser("status", help="show pause state, failure streak and last run")
     sub.add_parser("resume", help="clear the pause after you fixed the cause (login, selectors)")
     return p
@@ -213,6 +216,29 @@ def cmd_summarize(cfg) -> int:
     return 0
 
 
+def cmd_import_pilot(cfg, args) -> int:
+    from quote_bot.pilot_import import PilotImportError, import_pilot
+    from quote_bot.sheets import SheetStore
+
+    if not args.csv.exists():
+        print(f"CSV not found: {args.csv}")
+        return 1
+    text = args.csv.read_text(encoding="utf-8-sig")
+    try:
+        store = SheetStore.from_config(cfg)
+        report = import_pilot(store, text, today=datetime.now().strftime("%Y-%m-%d"), pilot_date=args.pilot_date)
+    except PilotImportError as exc:
+        print(f"import-pilot refused: {exc}")
+        return 1
+    print(f"read {report.read} rows; skipped {report.skipped} (zone with ? or *); imported {report.imported}; "
+          f"replaced {report.replaced} seed/pilot rows")
+    for line in report.skipped_rows:
+        print(" skipped", line)
+    if report.unmapped:
+        print(" columns ignored (no mapping):", ", ".join(report.unmapped))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cfg = config.load(base_dir=args.base_dir)
@@ -231,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_run_once(cfg, args)
     if args.command == "summarize":
         return cmd_summarize(cfg)
+    if args.command == "import-pilot":
+        return cmd_import_pilot(cfg, args)
     raise SystemExit(f"unknown command {args.command}")
 
 

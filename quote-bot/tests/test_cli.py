@@ -3,7 +3,7 @@ import sys
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parent.parent
-COMMANDS = ["login", "check-sheet", "build-queue", "run-once", "summarize", "status", "resume"]
+COMMANDS = ["login", "check-sheet", "build-queue", "run-once", "summarize", "status", "resume", "import-pilot"]
 
 
 def cli(*args):
@@ -48,3 +48,11 @@ def test_run_once_without_sheet_access_counts_failures_and_pauses_after_three(tm
     assert state["fail_step"] == "sheets" and state["fail_streak"] == 3
     assert state["paused"] == "streak:sheets"
     assert not (tmp_path / "state.lock").exists()
+
+
+def test_import_pilot_options_and_missing_file_message(tmp_path):
+    proc = cli("import-pilot", "--help")
+    assert proc.returncode == 0 and "--csv" in proc.stdout and "--pilot-date" in proc.stdout
+    proc = subprocess.run([sys.executable, "-m", "quote_bot", "--base-dir", str(tmp_path), "import-pilot",
+                           "--csv", str(tmp_path / "nope.csv")], cwd=PROJECT, capture_output=True, text=True)
+    assert proc.returncode == 1 and "not found" in (proc.stdout + proc.stderr).lower()

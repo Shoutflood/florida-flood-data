@@ -120,6 +120,14 @@ class SheetStore:
         columns = TAB_COLUMNS[tab]
         self.client.append(self.results_sheet_id, f"{tab}!A1", [row_to_values(r, columns) for r in rows])
 
+    def _rewrite(self, tab: str, rows: list[Mapping]) -> None:
+        """Replace every data row of a tab (header kept)."""
+        last = self._last_col(tab)
+        self.client.clear(self.results_sheet_id, f"{tab}!A2:{last}")
+        if rows:
+            values = [row_to_values(r, TAB_COLUMNS[tab]) for r in rows]
+            self.client.update(self.results_sheet_id, f"{tab}!A2:{last}{len(rows) + 1}", values)
+
     def _update_row(self, tab: str, data_index: int, row: Mapping) -> None:
         sheet_row = data_index + 2  # header is row 1
         columns = TAB_COLUMNS[tab]
@@ -159,6 +167,9 @@ class SheetStore:
                 return row
         return None
 
+    def rewrite_private(self, rows: list[Mapping]) -> None:
+        self._rewrite("private", rows)
+
     def existing_private_addresses(self) -> set[str]:
         return {address_key(r["address"], r["city"], r["state"], str(r["zip"])) for r in self.list_private()}
 
@@ -169,13 +180,12 @@ class SheetStore:
     def append_result(self, row: Mapping) -> None:
         self._append("results", [row])
 
+    def rewrite_results(self, rows: list[Mapping]) -> None:
+        self._rewrite("results", rows)
+
     # -- summary ---------------------------------------------------------------
     def replace_summary(self, rows: list[Mapping]) -> None:
-        last = self._last_col("summary")
-        self.client.clear(self.results_sheet_id, f"summary!A2:{last}")
-        if rows:
-            values = [row_to_values(r, SUMMARY_COLUMNS) for r in rows]
-            self.client.update(self.results_sheet_id, f"summary!A2:{last}{len(rows) + 1}", values)
+        self._rewrite("summary", rows)
 
     # -- health ----------------------------------------------------------------
     def check_headers(self) -> list[str]:
