@@ -17,7 +17,7 @@ _MONEY = re.compile(r"\$\s*([\d,]+(?:\.\d{1,2})?)")
 _QUOTE_ID_LABEL = re.compile(r"quote\s*(?:id|#|no\.?|number)?\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9-]{3,})", re.IGNORECASE)
 _BARE_ID = re.compile(r"\b(?=[A-Za-z0-9-]*\d)[A-Za-z][A-Za-z0-9-]{4,}\b")
 _ROCKET_APP = re.compile(r"/applications/(RMGA\d+)")
-_NEPTUNE_QUOTE = re.compile(r"#/quote/(FL\w+)")
+_NEPTUNE_QUOTE = re.compile(r"#/quote/([A-Za-z0-9]+)")  # FL6348..., FL6349...: the prefix is not fixed
 _ERRORS_A = re.compile(r"(\d+)\s*errors?", re.IGNORECASE)
 _ERRORS_B = re.compile(r"errors?\s*\(?\s*(\d+)", re.IGNORECASE)
 

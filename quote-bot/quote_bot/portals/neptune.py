@@ -9,13 +9,19 @@ from quote_bot.config import SampleRules
 from quote_bot.models import NeptuneResult, QuoteJob
 from quote_bot.portals import selectors as S
 from quote_bot.portals.common import (
-    AddressRejected, PortalError, choose_radio_in_group, click, dump_text, fill_and_verify, is_login_page, locate,
-    read_value, require_logged_in, run_step, wait_visible,
+    AddressRejected, PortalError, choose_radio_in_group, click, click_radio_verified, dump_text, fill_and_verify,
+    is_login_page, locate, read_value, require_logged_in, run_step, wait_visible,
 )
 from quote_bot.portals.parse import neptune_map_url, neptune_quote_no_from_url, parse_money
+from quote_bot.rules import parse_sqft, sqft_override
 
 N = S.NEPTUNE
-QUOTE_URL = re.compile(r"#/quote/FL\w+")
+QUOTE_URL = re.compile(r"#/quote/\w+")  # FL6348..., FL6349...: do not hardcode the prefix
+# Page text that means Neptune will not quote this home (pilot: an AE home needing an elevation certificate).
+NEPTUNE_DECLINE_MARKERS = ("unable to offer", "elevation certificate", "declined", "not eligible", "ineligible",
+                           "cannot offer", "unable to quote", "does not qualify")
+PRICE_POLL_S = 2.0
+PRICE_TIMEOUT_S = 60.0
 _COST = re.compile(r"\$\s*[\d,]+(?:\.\d{1,2})?\s*Policy Cost|Policy Cost\s*\$\s*[\d,]+(?:\.\d{1,2})?", re.IGNORECASE)
 
 
@@ -31,17 +37,28 @@ def construction_spec(rocket_construction: str | None) -> tuple[str, str] | None
     return None
 
 
-def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str | None, logs_dir: Path) -> NeptuneResult:
+def _body(page) -> str:
+    try:
+        return page.inner_text("body", timeout=5_000) or ""
+    except Exception:
+        return ""
+
+
+def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str | None, logs_dir: Path,
+                  sleep=time.sleep) -> NeptuneResult:
     result = NeptuneResult()
 
     def open_map():
         page.goto(neptune_map_url(job.address, job.city, job.zip), wait_until="domcontentloaded")
-        time.sleep(3)
+        sleep(3)
 
     def login_check():
         require_logged_in(page, "neptune")
 
     def confirm_address():
+        issue = locate(page, N["map_issue"]).first
+        if issue.count() or N["map_issue"][1].lower() in _body(page).lower():
+            raise AddressRejected("Neptune could not place this property (vacant lot or unknown location); no quote created")
         ok = locate(page, N["map_ok"]).first
         try:
             ok.wait_for(state="visible", timeout=30_000)
@@ -63,11 +80,21 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
     def read_prefill():
         result.zone = read_value(page, N["flood_zone"])
         result.year_built = read_value(page, N["year_built"])
-        result.sqft = read_value(page, N["square_feet"])
+        prefill = read_value(page, N["square_feet"])
+        result.sqft_prefill = prefill
+        override = sqft_override(prefill, job.county_sqft)
+        if override is not None:
+            if not fill_and_verify(page, N["square_feet"], str(override), sleep=sleep):
+                raise PortalError("read_prefill", f"Square Feet did not keep the county figure {override}")
+            result.sqft = str(override)
+            result.notes.append(f"sqft pre-fill {prefill or 'blank'} outside 1200-1700; entered county figure {override}")
+        else:
+            shown = parse_sqft(prefill)
+            result.sqft = str(shown) if shown else (prefill or None)
         result.stories = read_value(page, N["stories"])
 
     def set_fields():
-        if not fill_and_verify(page, N["producer_name"], rules.producer_name):
+        if not fill_and_verify(page, N["producer_name"], rules.producer_name, sleep=sleep):
             option = locate(page, ("text", rules.producer_name)).first
             if option.count():
                 click(page, ("text", rules.producer_name))
@@ -75,10 +102,11 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
                 result.notes.append("producer name did not stick")
         spec = construction_spec(construction)
         if spec is not None:
-            click(page, spec)
+            if not click_radio_verified(page, spec, sleep=sleep):
+                result.notes.append(f"construction radio {spec[1]} did not read back as checked after two clicks")
         else:
-            result.notes.append("construction left at Neptune default (Rocket gave none)")
-        if not fill_and_verify(page, N["contents_coverage"], str(rules.contents_limit)):
+            result.notes.append("construction left at Neptune default (none given)")
+        if not fill_and_verify(page, N["contents_coverage"], str(rules.contents_limit), sleep=sleep):
             result.notes.append("contents coverage did not read back 0")
         click(page, N["deductible_10000"])
         choose_radio_in_group(page, N["mobile_home_question"], "No")
@@ -91,12 +119,27 @@ def quote_neptune(page, job: QuoteJob, rules: SampleRules, *, construction: str 
             (N["email"], rules.email),
             (N["phone"], rules.phone),
         ):
-            if not fill_and_verify(page, spec, value):
+            if not fill_and_verify(page, spec, value, sleep=sleep):
                 raise PortalError("application", f"{spec[1]!r} did not keep {value!r}")
 
     def read_price():
-        wait_visible(page, N["bind_button"], 60_000)  # only a readiness signal; never clicked
-        time.sleep(1)
+        # The Bind button is only a readiness signal and is never clicked. A decline shows instead of a price.
+        for _ in range(int(PRICE_TIMEOUT_S / PRICE_POLL_S)):
+            bind = locate(page, N["bind_button"]).first
+            if bind.count() and bind.is_visible():
+                break
+            lowered = _body(page).lower()
+            hit = next((m for m in NEPTUNE_DECLINE_MARKERS if m in lowered), None)
+            if hit:
+                result.status = "declined"
+                result.notes.append(f"Neptune declined this home ({hit})")
+                dump_text(page, logs_dir, "neptune-declined")
+                return
+            sleep(PRICE_POLL_S)
+        else:
+            dump_text(page, logs_dir, "neptune-no-price")
+            raise PortalError("read_price", f"neither a price nor a decline appeared within {PRICE_TIMEOUT_S:.0f} s")
+        sleep(1)
         premium = None
         label = locate(page, N["policy_cost"]).first
         if label.count():

@@ -55,6 +55,7 @@ ROCKET = {
 NEPTUNE = {
     # step: confirm_address / choose_product
     "map_ok": ("role_button", "OK"),
+    "map_issue": ("text", "issues identifying this property"),  # vacant lot / unknown location: reject
     "one_home": ("text", "One Home"),
     # step: read_prefill (labels of the pre-filled fields)
     "year_built": ("label", "Year Built"),

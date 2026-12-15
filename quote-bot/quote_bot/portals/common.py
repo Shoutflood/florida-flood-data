@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from quote_bot.portals import selectors
-from quote_bot.portals.browser import assert_safe_click
+from quote_bot.portals.browser import ForbiddenClick, assert_safe_click
 
 
 class PortalError(Exception):
@@ -98,7 +98,7 @@ def _first_input(locator, limit: int = 6):
     return None
 
 
-def fill_and_verify(page, spec: tuple[str, str], value: str, *, attempts: int = 2) -> bool:
+def fill_and_verify(page, spec: tuple[str, str], value: str, *, attempts: int = 2, sleep=time.sleep) -> bool:
     """Fill a (React) input, read it back, retry once with slow typing. Brief section 5 step 9.
 
     Only ever touches a real input: a button that happens to match the label is skipped, never clicked.
@@ -118,11 +118,48 @@ def fill_and_verify(page, spec: tuple[str, str], value: str, *, attempts: int = 
                 loc.press("Backspace")
                 loc.type(value, delay=25)
             loc.press("Tab")
-            time.sleep(0.3)
+            sleep(0.3)
             if _digits(loc.input_value()) == _digits(value):
                 return True
     except Exception:
         return False
+    return False
+
+
+def choose_option(page, field_spec: tuple[str, str], option_text: str, *, sleep=time.sleep) -> bool:
+    """Set a dropdown: a <select> through select_option, anything else by opening it and clicking the option text.
+
+    Reads the field back and returns whether it now shows the option. Both clicks go through the guard.
+    """
+    field = locate(page, field_spec).first
+    try:
+        if field.count() == 0:
+            return False
+        assert_safe_click(option_text)
+        if describe(field).get("tag") == "select":
+            field.select_option(label=option_text)
+        else:
+            click(page, field_spec)
+            click(page, ("text", option_text))
+        sleep(0.3)
+        shown = read_value(page, field_spec) or ""
+        return option_text.lower() in shown.lower()
+    except ForbiddenClick:
+        raise
+    except Exception:
+        return False
+
+
+def click_radio_verified(page, spec: tuple[str, str], *, attempts: int = 2, sleep=time.sleep) -> bool:
+    """Click a radio, read back that it is checked, and click once more if it is not (Neptune's Masonry radio)."""
+    for _ in range(attempts):
+        click(page, spec)
+        sleep(0.3)
+        try:
+            if locate(page, spec).first.is_checked():
+                return True
+        except Exception:
+            return True  # cannot read it back; trust the click
     return False
 
 
