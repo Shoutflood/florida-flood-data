@@ -12,7 +12,7 @@ import requests
 from quote_bot.models import Classification, GeoPoint, MlsRow
 from quote_bot.picker.fema import BUFFER_METERS, MINIMAL_SUBTYPE, classify, query_zones, query_zones_envelope
 from quote_bot.picker.geocode import geocode
-from quote_bot.picker.parcels import ParcelRow, geocode_zip, query_parcels
+from quote_bot.picker.parcels import ParcelRow, fix_city, geocode_zip, query_parcels
 from quote_bot.sheets import address_key
 
 ZIP_OFFSETS_DEG = (0.0, 0.02, -0.02)  # centre first, then a step north/south/east/west if the centre box is empty
@@ -82,24 +82,27 @@ class LookupService:
     def _is_minimal_x(self, zones) -> bool:
         return len(zones) == 1 and zones[0].fld_zone == "X" and zones[0].subtype.upper() == MINIMAL_SUBTYPE
 
-    def zip_center(self, zip_code: str) -> tuple[float, float] | None:
+    def zip_center(self, zip_code: str) -> tuple[float, float, str] | None:
+        """(x, y, postal city) for a ZIP, cached under zip:<zip>."""
         key = f"zip:{zip_code}"
         if key in self.cache:
             value = self.cache[key].get("center")
-            return tuple(value) if value else None
-        center = self._call(self.zip_fn, zip_code, session=self.session)
+            return (value[0], value[1], self.cache[key].get("city") or "") if value else None
+        found = self._call(self.zip_fn, zip_code, session=self.session)
         self.sleep(self.pause_s)
-        if center is not None:  # a miss is not cached; the geocoder may just have hiccupped
-            self.cache[key] = {"center": list(center)}
-            self._save()
-        return center
+        if found is None:  # a miss is not cached; the geocoder may just have hiccupped
+            return None
+        x, y, city = found
+        self.cache[key] = {"center": [x, y], "city": city}
+        self._save()
+        return (x, y, city)
 
     def parcel_candidates(self, zip_code: str) -> list[ParcelRow]:
         """Parcels around the ZIP centre (one slow query, retried); nearby boxes only if the centre box is empty."""
         center = self.zip_center(zip_code)
         if center is None:
             return []
-        x, y = center
+        x, y, zip_city = center
         rows: list[ParcelRow] = []
         tried = set()
         for dx in ZIP_OFFSETS_DEG:
@@ -110,8 +113,12 @@ class LookupService:
                 rows.extend(self._call(self.parcels_fn, x + dx, y + dy, zip_code, session=self.session))
                 self.sleep(self.pause_s)
                 if rows:
-                    return rows
-        return rows
+                    break
+            if rows:
+                break
+        for row in rows:
+            row.city = fix_city(row.city, zip_city)
+        return [row for row in rows if row.city]
 
     def classify_parcel(self, row: ParcelRow) -> tuple[GeoPoint, Classification]:
         """Parcel source: zone at the centroid, then every zone in the parcel's bounding box (X must be all X)."""

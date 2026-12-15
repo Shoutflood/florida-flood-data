@@ -139,10 +139,23 @@ def query_parcels(x: float, y: float, zip_code: str, *, session: requests.Sessio
     return parse_parcel_features(data, zip_code)
 
 
-def geocode_zip(zip_code: str, *, session: requests.Session | None = None, timeout: float = 20) -> tuple[float, float] | None:
-    """Centre of a ZIP code from the ArcGIS World Geocoder (postal locator). Local use only."""
+UNINCORPORATED = "unincorporated"
+
+
+def fix_city(parcel_city: str | None, zip_city: str | None) -> str:
+    """The county roll writes 'Unincorporated County' (or nothing) for homes outside city limits.
+    The portals need the postal city, so fall back to the ZIP's city from the geocoder."""
+    city = (parcel_city or "").strip()
+    if not city or city.lower().startswith(UNINCORPORATED):
+        return (zip_city or "").strip()
+    return city
+
+
+def geocode_zip(zip_code: str, *, session: requests.Session | None = None, timeout: float = 20) -> tuple[float, float, str] | None:
+    """Centre and postal city of a ZIP code from the ArcGIS World Geocoder (postal locator). Local use only.
+    Returns (x, y, city); the city is parsed from the candidate address '33756, Clearwater, Florida'."""
     session = session or requests.Session()
-    params = {"f": "json", "maxLocations": 1, "outFields": "Addr_type", "SingleLine": f"{zip_code}, FL"}
+    params = {"f": "json", "maxLocations": 1, "outFields": "Addr_type,City", "SingleLine": f"{zip_code}, FL"}
     resp = session.get(GEOCODE_URL, params=params, timeout=timeout)
     resp.raise_for_status()
     candidates = (resp.json() or {}).get("candidates") or []
@@ -151,4 +164,9 @@ def geocode_zip(zip_code: str, *, session: requests.Session | None = None, timeo
     loc = candidates[0].get("location") or {}
     if float(candidates[0].get("score") or 0) < 90 or "x" not in loc:
         return None
-    return (float(loc["x"]), float(loc["y"]))
+    attrs = candidates[0].get("attributes") or {}
+    city = (attrs.get("City") or "").strip()
+    if not city:
+        parts = [p.strip() for p in str(candidates[0].get("address") or "").split(",")]
+        city = parts[1] if len(parts) >= 2 else ""
+    return (float(loc["x"]), float(loc["y"]), city)

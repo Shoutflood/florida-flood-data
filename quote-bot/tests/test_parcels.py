@@ -107,9 +107,18 @@ def test_query_parcels_raises_on_error_or_empty_body_so_the_caller_retries():
     assert query_parcels(-82.8, 27.96, "33756", session=FakeSession({"features": []})) == []
 
 
-def test_geocode_zip_returns_the_postal_centroid():
+def test_geocode_zip_returns_the_postal_centroid_and_city():
     session = FakeSession({"candidates": [{"address": "33756, Clearwater, Florida", "score": 100,
                                             "location": {"x": -82.79, "y": 27.95}, "attributes": {"Addr_type": "Postal"}}]})
-    assert geocode_zip("33756", session=session) == (-82.79, 27.95)
+    assert geocode_zip("33756", session=session) == (-82.79, 27.95, "Clearwater")
     assert session.calls[0][1]["SingleLine"] == "33756, FL"
     assert geocode_zip("00000", session=FakeSession({"candidates": []})) is None
+
+
+def test_fix_city_replaces_unincorporated_or_blank_parcel_cities_with_the_zip_city():
+    from quote_bot.picker.parcels import fix_city
+    assert fix_city("Unincorporated County", "Miami") == "Miami"
+    assert fix_city("UNINCORPORATED", "Miami") == "Miami"
+    assert fix_city("", "Miami") == "Miami"
+    assert fix_city("CLEARWATER", "Largo") == "CLEARWATER"
+    assert fix_city("Unincorporated County", None) == ""

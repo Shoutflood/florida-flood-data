@@ -346,15 +346,18 @@ def test_lookup_service_parcel_candidates_geocodes_the_zip_once_and_retries_the_
 
     def zip_fn(zip_code, *, session=None):
         calls["zip"] += 1
-        return (-80.2, 25.78)
+        return (-80.2, 25.78, "Miami")
 
     def parcels_fn(x, y, zip_code, *, session=None):
         calls["parcels"] += 1
         if calls["parcels"] == 1:
             raise RuntimeError("parcel layer returned an empty body")
-        return [_parcel("X 1 Dry St")]
+        row = _parcel("X 1 Dry St")
+        row.city = "Unincorporated County"
+        return [row]
 
     svc = LookupService(tmp_path / "cache.json", zip_fn=zip_fn, parcels_fn=parcels_fn, sleep=lambda s: None)
-    assert [r.address for r in svc.parcel_candidates("33101")] == ["X 1 Dry St"]
+    rows = svc.parcel_candidates("33101")
+    assert [r.address for r in rows] == ["X 1 Dry St"] and rows[0].city == "Miami"
     svc.parcel_candidates("33101")
     assert calls == {"zip": 1, "parcels": 3}  # ZIP centre cached; the layer itself is asked each time
